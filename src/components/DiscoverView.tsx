@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import {
+  AnimatePresence,
+  motion,
+  useMotionValue,
+  useSpring,
+} from 'motion/react';
 import {
   ArrowUpRight,
   Bookmark,
   BookmarkCheck,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Play,
   RotateCcw,
 } from 'lucide-react';
@@ -25,7 +28,10 @@ import type {
   RecentEpisodeItem,
   WatchProgress,
 } from '../types/anipm';
+import { playDialTick, playStampThump } from '../utils/soundFx';
 import { AnimePoster } from './AnimePoster';
+import { PolaroidDeck } from './PolaroidDeck';
+import { MoodPlayground } from './MoodPlayground';
 
 interface DiscoverViewProps {
   history: WatchProgress[];
@@ -101,6 +107,7 @@ export function DiscoverView({
 
   const [phraseIndex, setPhraseIndex] = useState(0);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [stampBurst, setStampBurst] = useState(0);
 
   const [range, setRange] = useState<TopRange>('week');
   const [format, setFormat] = useState<string>('All');
@@ -115,6 +122,13 @@ export function DiscoverView({
   const [recentLoading, setRecentLoading] = useState(true);
   const [recentLoadingMore, setRecentLoadingMore] = useState(false);
   const [recentError, setRecentError] = useState<string | null>(null);
+
+  // Spring-tracked B-Roll floating Polaroid preview on Latest Releases rows
+  const [hoveredRelease, setHoveredRelease] = useState<RecentEpisodeItem | null>(null);
+  const previewRawX = useMotionValue(0);
+  const previewRawY = useMotionValue(0);
+  const previewX = useSpring(previewRawX, { stiffness: 320, damping: 28 });
+  const previewY = useSpring(previewRawY, { stiffness: 320, damping: 28 });
 
   const [retryToken, setRetryToken] = useState(0);
 
@@ -218,15 +232,25 @@ export function DiscoverView({
 
   const hero = spotlight[spotlightIndex] ?? null;
   const heroSaved = hero ? isSaved(hero.anilistId) : false;
-  const nextHero = spotlight.length > 1 ? spotlight[(spotlightIndex + 1) % spotlight.length] : null;
-  const prevHero =
-    spotlight.length > 2
-      ? spotlight[(spotlightIndex - 1 + spotlight.length) % spotlight.length]
-      : null;
 
   const stepSpotlight = (delta: number) => {
     if (spotlight.length === 0) return;
     setSpotlightIndex((prev) => (prev + delta + spotlight.length) % spotlight.length);
+  };
+
+  const handleHeroSave = (anime: AnimeTitle) => {
+    const wasSaved = isSaved(anime.anilistId);
+    onToggleWatchlist(anime);
+    playStampThump();
+    if (!wasSaved) {
+      setStampBurst((n) => n + 1);
+    }
+  };
+
+  const handleLedgerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    previewRawX.set(e.clientX - rect.left + 26);
+    previewRawY.set(e.clientY - rect.top - 110);
   };
 
   const leadTrio = topItems.slice(0, 3);
@@ -234,7 +258,7 @@ export function DiscoverView({
 
   return (
     <div className="pb-24">
-      {/* 1. Signature worksruthi Editorial Statement Hero + Tactile Polaroid Deck */}
+      {/* 1. Signature worksruthi Editorial Statement Hero + Physics-Draggable Polaroid Deck */}
       <section
         aria-label="Featured anime exhibit"
         className="border-b-2 border-[#1C1B1A] bg-[#F3F3E9]"
@@ -253,11 +277,14 @@ export function DiscoverView({
                   aria-hidden="true"
                   className="mt-1 h-2.5 w-52 text-[#E33529]"
                 >
-                  <path
+                  <motion.path
                     d="M2 8.5C58 2.5 142 2 238 7.5"
                     stroke="currentColor"
                     strokeWidth="2.5"
                     strokeLinecap="round"
+                    initial={{ pathLength: 0 }}
+                    animate={{ pathLength: 1 }}
+                    transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
                   />
                 </svg>
               </div>
@@ -350,194 +377,72 @@ export function DiscoverView({
                     )}
 
                     <div className="mt-6 flex flex-wrap items-center gap-3">
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.96 }}
                         onClick={() => onWatch(hero.anilistId, 1, 'sub')}
+                        data-cursor="SCREEN EP 01"
                         className="poster-card-lift inline-flex h-12 items-center gap-2.5 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#E33529] px-6 font-mono text-xs font-semibold uppercase tracking-wide text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Play className="h-4 w-4 fill-current" />
                         Watch Episode 01
-                      </button>
+                      </motion.button>
 
-                      <button
-                        type="button"
-                        onClick={() => onToggleWatchlist(hero)}
-                        className="inline-flex h-12 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {heroSaved ? (
-                          <>
-                            <BookmarkCheck className="h-4 w-4 text-[#E33529]" />
-                            Saved
-                          </>
-                        ) : (
-                          <>
-                            <Bookmark className="h-4 w-4" />
-                            Save to List
-                          </>
-                        )}
-                      </button>
+                      {/* Rubber-Stamp Burst Bookmark Button */}
+                      <div className="relative">
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.92 }}
+                          onClick={() => handleHeroSave(hero)}
+                          className="inline-flex h-12 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {heroSaved ? (
+                            <>
+                              <BookmarkCheck className="h-4 w-4 text-[#E33529]" />
+                              Saved
+                            </>
+                          ) : (
+                            <>
+                              <Bookmark className="h-4 w-4" />
+                              Save to List
+                            </>
+                          )}
+                        </motion.button>
+
+                        <AnimatePresence>
+                          {stampBurst > 0 && heroSaved && (
+                            <motion.span
+                              key={stampBurst}
+                              initial={{ opacity: 0, scale: 1.8, y: -4, rotate: -14 }}
+                              animate={{ opacity: [0, 1, 1, 0], scale: [1.7, 0.95, 1, 1.05], y: -26 }}
+                              exit={{ opacity: 0 }}
+                              transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -right-3 -top-3 rounded-sm border-2 border-[#E33529] bg-[#FAF9F3] px-2 py-0.5 font-display text-xs uppercase text-[#E33529] shadow-[2px_2px_0_0_#1C1B1A]"
+                            >
+                              PINNED!
+                            </motion.span>
+                          )}
+                        </AnimatePresence>
+                      </div>
                     </div>
                   </motion.div>
                 </AnimatePresence>
               )}
             </div>
 
-            {/* Right: Tactile Interactive Scrapbook Polaroid Stack */}
+            {/* Right: Physics-Draggable Polaroid Throw Deck */}
             <div className="flex flex-col items-center lg:col-span-5 lg:items-end">
               {spotlightLoading ? (
                 <div className="h-[430px] w-72 rounded-sm border-[1.5px] border-[#1C1B1A]/20 bg-[#FAF9F3] p-3 animate-pulse sm:w-80" />
               ) : hero ? (
-                <div className="relative flex flex-col items-center">
-                  {/* Handwritten pointer note above the stack */}
-                  <div className="mb-3 flex items-center gap-2 self-start sm:-ml-4">
-                    <span className="font-hand text-xl text-[#1C1B1A] -rotate-2">
-                      flip the deck or click to screen!
-                    </span>
-                    <svg
-                      viewBox="0 0 36 22"
-                      fill="none"
-                      aria-hidden="true"
-                      className="h-5 w-8 text-[#E33529]"
-                    >
-                      <path
-                        d="M2 4C14 3 24 8 28 19M28 19L20 15M28 19L32 11"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </div>
-
-                  {/* Layered Polaroid Cards */}
-                  <div className="relative h-[430px] w-[280px] sm:h-[460px] sm:w-[310px]">
-                    {/* Back card 2 */}
-                    {prevHero && (
-                      <button
-                        type="button"
-                        onClick={() => stepSpotlight(-1)}
-                        aria-label={`Preview ${prevHero.title}`}
-                        className="absolute inset-0 -rotate-6 translate-x-[-18px] translate-y-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#F4CED3] p-3 text-left shadow-sm transition-transform duration-200 hover:-rotate-8 cursor-pointer"
-                      >
-                        <div className="aspect-[2/3] w-full overflow-hidden border border-[#1C1B1A]/20">
-                          <AnimePoster
-                            src={prevHero.poster}
-                            title={prevHero.title}
-                            className="h-full w-full opacity-85"
-                          />
-                        </div>
-                      </button>
-                    )}
-
-                    {/* Back card 1 */}
-                    {nextHero && (
-                      <button
-                        type="button"
-                        onClick={() => stepSpotlight(1)}
-                        aria-label={`Preview ${nextHero.title}`}
-                        className="absolute inset-0 rotate-4 translate-x-[16px] translate-y-1 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#AFD8FB] p-3 text-left shadow-sm transition-transform duration-200 hover:rotate-6 cursor-pointer"
-                      >
-                        <div className="aspect-[2/3] w-full overflow-hidden border border-[#1C1B1A]/20">
-                          <AnimePoster
-                            src={nextHero.poster}
-                            title={nextHero.title}
-                            className="h-full w-full opacity-90"
-                          />
-                        </div>
-                      </button>
-                    )}
-
-                    {/* Active Front Polaroid Plate */}
-                    <AnimatePresence mode="wait">
-                      <motion.button
-                        key={hero.anilistId}
-                        type="button"
-                        onClick={() => onWatch(hero.anilistId, 1, 'sub')}
-                        initial={{ opacity: 0, rotate: -3, scale: 0.96 }}
-                        animate={{ opacity: 1, rotate: -1, scale: 1 }}
-                        exit={{ opacity: 0, rotate: 3, scale: 0.96 }}
-                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                        aria-label={`Watch ${hero.title}`}
-                        className="group absolute inset-0 flex flex-col rounded-sm border-2 border-[#1C1B1A] bg-[#FAF9F3] p-3 text-left shadow-[8px_8px_0_0_#1C1B1A] transition-transform duration-200 hover:-translate-y-1 cursor-pointer"
-                      >
-                        <div className="relative flex-1 overflow-hidden border border-[#1C1B1A]/20">
-                          <AnimePoster
-                            src={hero.poster}
-                            title={hero.title}
-                            priority
-                            className="h-full w-full"
-                            imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
-                          />
-                          <div className="absolute inset-0 flex items-end justify-between bg-gradient-to-t from-[#1C1B1A]/85 via-transparent to-transparent p-3.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                            <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase text-[#F3F3E9]">
-                              <Play className="h-3.5 w-3.5 fill-current text-[#E33529]" />
-                              Start Screening
-                            </span>
-                            <span className="font-mono text-[11px] text-[#F3F3E9]/80 tabular-nums">
-                              #{hero.anilistId}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="mt-3 flex items-center justify-between gap-2 px-0.5">
-                          <span className="truncate font-hand text-xl text-[#1C1B1A]">
-                            {hero.title}
-                          </span>
-                          <span className="shrink-0 font-mono text-xs font-semibold text-[#E33529] tabular-nums">
-                            #{String(spotlightIndex + 1).padStart(2, '0')}
-                          </span>
-                        </div>
-                      </motion.button>
-                    </AnimatePresence>
-                  </div>
-
-                  {/* Deck Switcher Controls */}
-                  <div className="mt-7 flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => stepSpotlight(-1)}
-                      aria-label="Previous featured title"
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-
-                    <div
-                      role="tablist"
-                      aria-label="Featured spotlight titles"
-                      className="flex items-center gap-1.5"
-                    >
-                      {spotlight.map((item, idx) => {
-                        const active = idx === spotlightIndex;
-                        return (
-                          <button
-                            key={item.anilistId}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            aria-label={`Spotlight ${idx + 1}: ${item.title}`}
-                            onClick={() => setSpotlightIndex(idx)}
-                            className={`h-8 min-w-8 rounded-sm border-[1.5px] px-2 font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
-                              active
-                                ? 'border-[#1C1B1A] bg-[#E33529] text-[#F3F3E9]'
-                                : 'border-[#1C1B1A]/25 bg-[#FAF9F3] text-[#1C1B1A] hover:border-[#1C1B1A]'
-                            }`}
-                          >
-                            {String(idx + 1).padStart(2, '0')}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => stepSpotlight(1)}
-                      aria-label="Next featured title"
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
-                    >
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
+                <PolaroidDeck
+                  items={spotlight}
+                  activeIndex={spotlightIndex}
+                  onStep={stepSpotlight}
+                  onSelectIndex={setSpotlightIndex}
+                  onWatch={(anime) => onWatch(anime.anilistId, 1, 'sub')}
+                />
               ) : null}
             </div>
           </div>
@@ -613,6 +518,7 @@ export function DiscoverView({
                   <button
                     key={item.anilistId}
                     type="button"
+                    data-cursor="RESUME ↗"
                     onClick={() =>
                       onWatch(
                         item.anilistId,
@@ -679,14 +585,25 @@ export function DiscoverView({
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => setRange(r.id)}
-                    className={`h-8 rounded-sm px-3 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    onClick={() => {
+                      playDialTick(560);
+                      setRange(r.id);
+                    }}
+                    className={`relative h-8 rounded-sm px-3 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       range === r.id
-                        ? 'bg-[#1C1B1A] text-[#F3F3E9]'
+                        ? 'text-[#F3F3E9]'
                         : 'text-[#6B6862] hover:text-[#1C1B1A]'
                     }`}
                   >
-                    {r.label}
+                    {range === r.id && (
+                      <motion.span
+                        layoutId="miru-range-pill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                        className="absolute inset-0 rounded-sm bg-[#1C1B1A]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10">{r.label}</span>
                   </button>
                 ))}
               </div>
@@ -774,6 +691,7 @@ export function DiscoverView({
                   <button
                     key={anime.anilistId}
                     type="button"
+                    data-cursor={`PLAY #${String(idx + 1).padStart(2, '0')} ↗`}
                     onClick={() => onWatch(anime.anilistId, 1, 'sub')}
                     className="poster-card-lift group flex gap-4 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-4 text-left cursor-pointer"
                   >
@@ -835,6 +753,7 @@ export function DiscoverView({
                     <article key={anime.anilistId} className="group flex flex-col">
                       <button
                         type="button"
+                        data-cursor="WATCH ↗"
                         onClick={() => onWatch(anime.anilistId, 1, 'sub')}
                         className="text-left focus-visible:outline-none cursor-pointer"
                       >
@@ -884,7 +803,10 @@ export function DiscoverView({
           )}
         </section>
 
-        {/* 4. Section 02: Fresh Releases Ledger */}
+        {/* 4. Interactive Mood Roulette & Perforated Ticket Dispenser Invention */}
+        <MoodPlayground onWatch={onWatch} />
+
+        {/* 5. Section 02: Fresh Releases Ledger with Spring-Tracked Floating Polaroid Trail */}
         <section aria-labelledby="recent-heading" className="mb-20">
           <div className="mb-6 flex flex-col gap-2 border-b-2 border-[#1C1B1A] pb-6 sm:flex-row sm:items-end sm:justify-between">
             <div>
@@ -899,7 +821,7 @@ export function DiscoverView({
               </h2>
             </div>
             <p className="font-mono text-xs text-[#6B6862]">
-              Ready to stream across all 5 failover servers
+              Hover any row for B-roll preview · Click to stream
             </p>
           </div>
 
@@ -917,7 +839,38 @@ export function DiscoverView({
               <p className="text-sm text-[#6B6862]">{recentError}</p>
             </div>
           ) : (
-            <>
+            <div
+              className="relative"
+              onPointerMove={handleLedgerPointerMove}
+              onPointerLeave={() => setHoveredRelease(null)}
+            >
+              {/* Floating Spring-Tracked B-Roll Polaroid Preview (desktop only) */}
+              <AnimatePresence>
+                {hoveredRelease && hoveredRelease.poster && (
+                  <motion.div
+                    aria-hidden="true"
+                    style={{ x: previewX, y: previewY }}
+                    initial={{ opacity: 0, scale: 0.85, rotate: -6 }}
+                    animate={{ opacity: 1, scale: 1, rotate: -3 }}
+                    exit={{ opacity: 0, scale: 0.85, rotate: 4 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                    className="pointer-events-none absolute left-0 top-0 z-30 hidden w-44 rounded-sm border-2 border-[#1C1B1A] bg-[#FAF9F3] p-2 shadow-[6px_6px_0_0_#1C1B1A] lg:block"
+                  >
+                    <div className="aspect-[2/3] w-full overflow-hidden border border-[#1C1B1A]/20">
+                      <img
+                        src={hoveredRelease.poster}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <p className="mt-1.5 truncate text-center font-hand text-base text-[#1C1B1A]">
+                      Ep {String(hoveredRelease.episode).padStart(2, '0')} · ready now
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               <div className="grid grid-cols-1 gap-x-10 lg:grid-cols-2">
                 {recentItems.map((ep) => {
                   const audioLabel =
@@ -926,6 +879,7 @@ export function DiscoverView({
                     <button
                       key={`${ep.anilistId}-${ep.episode}-${ep.addedAt}`}
                       type="button"
+                      onMouseEnter={() => setHoveredRelease(ep)}
                       onClick={() =>
                         onWatch(ep.anilistId, ep.episode, ep.sub ? 'sub' : 'dub')
                       }
@@ -977,11 +931,11 @@ export function DiscoverView({
                   </button>
                 </div>
               )}
-            </>
+            </div>
           )}
         </section>
 
-        {/* 5. Signature worksruthi "FAQs | before you ask" Editorial Accordion */}
+        {/* 6. Signature worksruthi "FAQs | before you ask" Spring Accordion */}
         <section aria-labelledby="faq-heading">
           <div className="grid grid-cols-1 gap-10 border-t-2 border-[#1C1B1A] pt-12 lg:grid-cols-12">
             <div className="lg:col-span-4">
@@ -1014,7 +968,10 @@ export function DiscoverView({
                   <div key={item.q}>
                     <button
                       type="button"
-                      onClick={() => setOpenFaq(isOpen ? null : idx)}
+                      onClick={() => {
+                        playDialTick(500);
+                        setOpenFaq(isOpen ? null : idx);
+                      }}
                       aria-expanded={isOpen}
                       className="flex w-full items-center justify-between gap-4 py-5 text-left cursor-pointer group"
                     >
@@ -1032,11 +989,19 @@ export function DiscoverView({
                         }`}
                       />
                     </button>
-                    {isOpen && (
-                      <div className="pb-5 pl-7 pr-8 text-sm leading-[1.7] text-[#45433E]">
-                        {item.a}
-                      </div>
-                    )}
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                          className="pb-5 pl-7 pr-8 text-sm leading-[1.7] text-[#45433E]"
+                        >
+                          {item.a}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 );
               })}

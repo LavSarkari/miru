@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   Bookmark,
@@ -22,6 +23,7 @@ import {
   formatRuntime,
   getSeriesDetail,
 } from '../services/anipmApi';
+import { playDialTick, playStampThump } from '../utils/soundFx';
 import {
   STREAM_SERVERS,
   getDefaultServerId,
@@ -98,6 +100,7 @@ export function WatchView({
   const [theaterMode, setTheaterMode] = useState(false);
   const [bucketIndex, setBucketIndex] = useState(0);
   const [jumpInput, setJumpInput] = useState('');
+  const [stampBurst, setStampBurst] = useState(0);
 
   const [serverId, setServerId] = useState<StreamServerId>(() =>
     getDefaultServerId(null)
@@ -278,6 +281,7 @@ export function WatchView({
   );
 
   const selectServer = (nextId: StreamServerId) => {
+    playDialTick(560);
     setServerId(nextId);
     setFailoverNotice(null);
     setIframeConfig((prev) => ({
@@ -292,6 +296,7 @@ export function WatchView({
   const handleTryNextServer = () => {
     const next = getNextFailoverServer(serverId, series?.malId ?? null);
     if (!next) return;
+    playDialTick(620);
     setServerId(next.id);
     setFailoverNotice(`Switched stream source to ${next.label} (${next.hostLabel}).`);
     setIframeConfig((prev) => ({
@@ -304,6 +309,7 @@ export function WatchView({
   };
 
   const selectEpisode = (epNum: number) => {
+    playDialTick(500);
     setEpisode(epNum);
     setBucketIndex(Math.floor(Math.max(0, epNum - 1) / BUCKET_SIZE));
     onSyncRoute(anilistId, epNum, lang);
@@ -436,23 +442,45 @@ export function WatchView({
 
         <div className="flex items-center gap-2.5 shrink-0">
           {series && (
-            <button
-              type="button"
-              onClick={() => onToggleWatchlist(series)}
-              className="inline-flex h-10 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-3.5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {isSaved ? (
-                <>
-                  <BookmarkCheck className="h-3.5 w-3.5 text-[#E33529]" />
-                  Saved
-                </>
-              ) : (
-                <>
-                  <Bookmark className="h-3.5 w-3.5" />
-                  Watchlist
-                </>
-              )}
-            </button>
+            <div className="relative">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                onClick={() => {
+                  playStampThump();
+                  if (!isSaved) setStampBurst((n) => n + 1);
+                  onToggleWatchlist(series);
+                }}
+                className="inline-flex h-10 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-3.5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isSaved ? (
+                  <>
+                    <BookmarkCheck className="h-3.5 w-3.5 text-[#E33529]" />
+                    Saved
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Watchlist
+                  </>
+                )}
+              </motion.button>
+              <AnimatePresence>
+                {stampBurst > 0 && isSaved && (
+                  <motion.span
+                    key={stampBurst}
+                    initial={{ opacity: 0, scale: 1.7, y: 0, rotate: -12 }}
+                    animate={{ opacity: [0, 1, 1, 0], scale: [1.6, 0.95, 1, 1.05], y: -24 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -right-2 -top-3 rounded-sm border-2 border-[#E33529] bg-[#FAF9F3] px-1.5 py-0.5 font-display text-[11px] uppercase text-[#E33529] shadow-[2px_2px_0_0_#1C1B1A]"
+                  >
+                    PINNED!
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </div>
           )}
           <button
             type="button"

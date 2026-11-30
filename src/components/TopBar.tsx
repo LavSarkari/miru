@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { Heart, X } from 'lucide-react';
+import { AnimatePresence, motion, useScroll, useSpring } from 'motion/react';
+import { Heart, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  isSfxMuted,
+  playDialTick,
+  playPaperFlick,
+  subscribeSfxMute,
+  toggleSfxMuted,
+} from '../utils/soundFx';
 
 export type AppRoute = 'discover' | 'schedule' | 'search' | 'watchlist' | 'studio' | 'watch';
 
@@ -12,12 +19,17 @@ interface TopBarProps {
   featuredPoster?: string | null;
 }
 
-const NAV_ITEMS: Array<{ id: Exclude<AppRoute, 'watch'>; label: string }> = [
-  { id: 'discover', label: 'Discover' },
-  { id: 'schedule', label: 'Schedule' },
-  { id: 'search', label: 'Search' },
-  { id: 'watchlist', label: 'Watchlist' },
-  { id: 'studio', label: 'Embed Studio' },
+const NAV_ITEMS: Array<{
+  id: Exclude<AppRoute, 'watch'>;
+  label: string;
+  note: string;
+  tilt: number;
+}> = [
+  { id: 'discover', label: 'Discover', note: 'now screening on miru!', tilt: 2 },
+  { id: 'schedule', label: 'Schedule', note: "don't miss tonight's drop!", tilt: -3 },
+  { id: 'search', label: 'Search', note: 'dig through the full archive', tilt: 3 },
+  { id: 'watchlist', label: 'Watchlist', note: 'your pinned scrapbook list', tilt: -2 },
+  { id: 'studio', label: 'Embed Studio', note: 'tinker with the player API!', tilt: 4 },
 ];
 
 const TICKER_TEXT =
@@ -32,6 +44,20 @@ export function TopBar({
 }: TopBarProps) {
   const [tickerOpen, setTickerOpen] = useState(true);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
+  const [hoveredNav, setHoveredNav] = useState<Exclude<AppRoute, 'watch'> | null>(null);
+  const [muted, setMuted] = useState(() => isSfxMuted());
+
+  // Spring-smoothed reading progress ribbon hugging the sticky header bottom hairline
+  const { scrollYProgress } = useScroll();
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 240,
+    damping: 30,
+    restDelta: 0.001,
+  });
+
+  useEffect(() => {
+    return subscribeSfxMute(setMuted);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -49,13 +75,18 @@ export function TopBar({
   }, [takeoverOpen]);
 
   const handleNav = (id: Exclude<AppRoute, 'watch'>) => {
+    playDialTick(540);
     setTakeoverOpen(false);
     onNavigate(id);
   };
 
+  const activeNavMeta =
+    NAV_ITEMS.find((n) => n.id === (hoveredNav ?? (activeRoute === 'watch' ? 'discover' : activeRoute))) ??
+    NAV_ITEMS[0];
+
   return (
     <>
-      {/* Signature worksruthi 44px Ink Marquee Ticker (dismissible) */}
+      {/* Signature worksruthi 40px Ink Marquee Ticker (dismissible) */}
       {tickerOpen && !takeoverOpen && (
         <div
           role="region"
@@ -99,7 +130,7 @@ export function TopBar({
       )}
 
       {/* Strict 3-Zone Top Navigation Bar on Warm Cream Paper */}
-      <header className="sticky top-0 z-40 border-b border-[#1C1B1A]/12 bg-[#F3F3E9]/94 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-[#1C1B1A]/15 bg-[#F3F3E9]/94 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-10">
           {/* Zone 1: Single-element bold monumental wordmark */}
           <a
@@ -113,7 +144,7 @@ export function TopBar({
             MIRU<span className="text-[#E33529]">.</span>
           </a>
 
-          {/* Zone 2: 5 clean single-line text links */}
+          {/* Zone 2: 5 clean single-line text links with spring shared layout underline */}
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-7 text-sm font-medium"
@@ -137,9 +168,11 @@ export function TopBar({
                 >
                   {item.label}
                   {isActive && (
-                    <span
+                    <motion.span
+                      layoutId="miru-nav-indicator"
+                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
                       aria-hidden="true"
-                      className="absolute inset-x-0 -bottom-[21px] h-[2px] bg-[#E33529]"
+                      className="absolute inset-x-0 -bottom-[21px] h-[2.5px] bg-[#E33529]"
                     />
                   )}
                 </a>
@@ -147,11 +180,12 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action + signature full-screen takeover trigger */}
+          {/* Zone 3: Primary action + signature full-screen takeover trigger */}
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={onPrimaryAction}
+              data-cursor="SCREEN ↗"
               className="hidden sm:inline-flex h-10 items-center justify-center rounded-sm bg-[#E33529] px-4 font-mono text-xs font-semibold uppercase tracking-wide text-[#F3F3E9] transition-colors duration-150 hover:bg-[#1C1B1A] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {primaryActionLabel}
@@ -159,7 +193,10 @@ export function TopBar({
 
             <button
               type="button"
-              onClick={() => setTakeoverOpen((v) => !v)}
+              onClick={() => {
+                playPaperFlick();
+                setTakeoverOpen((v) => !v);
+              }}
               aria-label={takeoverOpen ? 'Close full-screen menu' : 'Open full-screen menu'}
               aria-expanded={takeoverOpen}
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#F3F3E9] px-3 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
@@ -168,15 +205,22 @@ export function TopBar({
             </button>
           </div>
         </div>
+
+        {/* Elastic Cinnabar Reading Progress Ribbon */}
+        <motion.div
+          aria-hidden="true"
+          style={{ scaleX: smoothProgress, transformOrigin: '0% 50%' }}
+          className="pointer-events-none absolute inset-x-0 -bottom-[1px] h-[2.5px] bg-[#E33529]"
+        />
       </header>
 
       {/* Signature worksruthi Full-Screen Typography Takeover Menu */}
       <AnimatePresence>
         {takeoverOpen && (
           <motion.div
-            initial={{ opacity: 0, y: -16 }}
+            initial={{ opacity: 0, y: -18 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -16 }}
+            exit={{ opacity: 0, y: -18 }}
             transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
             className="fixed inset-0 z-50 flex flex-col justify-between bg-[#1C1B1A] text-[#F3F3E9] px-6 py-6 sm:px-10 lg:px-14"
           >
@@ -185,17 +229,39 @@ export function TopBar({
               <span className="font-display text-3xl uppercase leading-none text-[#F3F3E9]">
                 MIRU<span className="text-[#E33529]">.</span>
               </span>
-              <button
-                type="button"
-                onClick={() => setTakeoverOpen(false)}
-                className="inline-flex h-10 items-center gap-2 rounded-sm border border-[#F3F3E9]/25 px-4 font-mono text-xs uppercase text-[#F3F3E9] hover:border-[#E33529] hover:bg-[#E33529] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-                Close
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => toggleSfxMuted()}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-sm border border-[#F3F3E9]/25 px-3 font-mono text-xs uppercase text-[#F3F3E9] hover:border-[#E33529] cursor-pointer"
+                >
+                  {muted ? (
+                    <>
+                      <VolumeX className="h-3.5 w-3.5" />
+                      SFX Off
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5 text-[#E33529]" />
+                      SFX On
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playPaperFlick();
+                    setTakeoverOpen(false);
+                  }}
+                  className="inline-flex h-10 items-center gap-2 rounded-sm border border-[#F3F3E9]/25 px-4 font-mono text-xs uppercase text-[#F3F3E9] hover:border-[#E33529] hover:bg-[#E33529] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Close
+                </button>
+              </div>
             </div>
 
-            {/* Giant Rolling Typography Links + Floating Framed Poster */}
+            {/* Giant Rolling Typography Links + Hover-Reactive Tilting Polaroid */}
             <div className="my-auto grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
               <nav
                 aria-label="Full-screen menu"
@@ -208,6 +274,11 @@ export function TopBar({
                     <button
                       key={item.id}
                       type="button"
+                      onMouseEnter={() => {
+                        setHoveredNav(item.id);
+                        playDialTick(480);
+                      }}
+                      onMouseLeave={() => setHoveredNav(null)}
                       onClick={() => handleNav(item.id)}
                       className="group flex items-center gap-4 text-left cursor-pointer"
                     >
@@ -240,17 +311,21 @@ export function TopBar({
 
               {featuredPoster && (
                 <div className="hidden lg:flex lg:col-span-4 justify-end">
-                  <div className="rotate-2 border-2 border-[#F3F3E9]/20 bg-[#F3F3E9] p-2.5 shadow-2xl">
+                  <motion.div
+                    animate={{ rotate: activeNavMeta.tilt, scale: hoveredNav ? 1.03 : 1 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                    className="border-2 border-[#F3F3E9]/20 bg-[#F3F3E9] p-2.5 shadow-[10px_10px_0_0_#E33529]"
+                  >
                     <img
                       src={featuredPoster}
                       alt="Featured anime preview"
                       referrerPolicy="no-referrer"
                       className="aspect-[2/3] w-56 object-cover"
                     />
-                    <p className="mt-2 text-center font-hand text-base text-[#1C1B1A]">
-                      now screening on miru!
+                    <p className="mt-2 text-center font-hand text-lg text-[#1C1B1A]">
+                      {activeNavMeta.note}
                     </p>
-                  </div>
+                  </motion.div>
                 </div>
               )}
             </div>
