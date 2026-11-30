@@ -1,0 +1,6 @@
+{
+  "name": "Miru",
+  "description": "An editorial anime cinema, weekly release guide, and interactive embed studio powered live by the ani.pm Player API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
