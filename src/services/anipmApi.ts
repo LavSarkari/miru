@@ -655,7 +655,8 @@ export function buildEmbedUrl(
 ): string {
   const origin = options.origin ?? preferredOrigin;
   const idType = options.idType ?? 'ani';
-  const lang: AudioLang = options.lang ?? 'sub';
+  const rawLang: AudioLang = options.lang ?? 'sub';
+  const lang = rawLang === 'hindi' ? 'sub' : rawLang;
   const episode = Math.max(1, Math.floor(options.episode || 1));
   const cleanId = String(options.id).replace(/[^0-9]/g, '') || '154587';
 

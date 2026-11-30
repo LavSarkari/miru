@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useScroll, useSpring } from 'motion/react';
-import { Heart, Volume2, VolumeX, X } from 'lucide-react';
+import { Heart, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react';
 import {
   isSfxMuted,
   playDialTick,
@@ -9,7 +9,7 @@ import {
   toggleSfxMuted,
 } from '../utils/soundFx';
 
-export type AppRoute = 'discover' | 'schedule' | 'search' | 'watchlist' | 'studio' | 'watch';
+export type AppRoute = 'discover' | 'explore' | 'schedule' | 'my-anime' | 'studio' | 'watch';
 
 interface TopBarProps {
   activeRoute: AppRoute;
@@ -17,23 +17,34 @@ interface TopBarProps {
   primaryActionLabel: string;
   onPrimaryAction: () => void;
   featuredPoster?: string | null;
+  lowDataMode?: boolean;
+  onToggleLowData?: () => void;
 }
 
-const NAV_ITEMS: Array<{
+const PRIMARY_NAV: Array<{
+  id: Exclude<AppRoute, 'watch' | 'studio'>;
+  label: string;
+  note: string;
+  tilt: number;
+}> = [
+  { id: 'discover', label: 'Home', note: 'less searching, more anime!', tilt: 2 },
+  { id: 'explore', label: 'Explore', note: 'filters, genres & ID lookup', tilt: -3 },
+  { id: 'schedule', label: 'Schedule', note: 'IST release calendar & alerts', tilt: 3 },
+  { id: 'my-anime', label: 'My Anime', note: 'your journey, stats & lists', tilt: -2 },
+];
+
+const TAKEOVER_NAV: Array<{
   id: Exclude<AppRoute, 'watch'>;
   label: string;
   note: string;
   tilt: number;
 }> = [
-  { id: 'discover', label: 'Discover', note: 'now screening on miru!', tilt: 2 },
-  { id: 'schedule', label: 'Schedule', note: "don't miss tonight's drop!", tilt: -3 },
-  { id: 'search', label: 'Search', note: 'dig through the full archive', tilt: 3 },
-  { id: 'watchlist', label: 'Watchlist', note: 'your pinned scrapbook list', tilt: -2 },
+  ...PRIMARY_NAV,
   { id: 'studio', label: 'Embed Studio', note: 'tinker with the player API!', tilt: 4 },
 ];
 
 const TICKER_TEXT =
-  'LIVE ANIME STREAMING WITH 5-SERVER FAILOVER · ZERO SIGNUP · SUB & DUB · TWO-WAY PLAYER API';
+  'MIRU · LESS SEARCHING · LESS BUFFERING · MORE ANIME · SMART SOURCE RECOVERY · IST RELEASE CALENDAR · UNIVERSAL WATCHLIST';
 
 export function TopBar({
   activeRoute,
@@ -41,13 +52,14 @@ export function TopBar({
   primaryActionLabel,
   onPrimaryAction,
   featuredPoster,
+  lowDataMode = false,
+  onToggleLowData,
 }: TopBarProps) {
   const [tickerOpen, setTickerOpen] = useState(true);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [hoveredNav, setHoveredNav] = useState<Exclude<AppRoute, 'watch'> | null>(null);
   const [muted, setMuted] = useState(() => isSfxMuted());
 
-  // Spring-smoothed reading progress ribbon hugging the sticky header bottom hairline
   const { scrollYProgress } = useScroll();
   const smoothProgress = useSpring(scrollYProgress, {
     stiffness: 240,
@@ -81,13 +93,14 @@ export function TopBar({
   };
 
   const activeNavMeta =
-    NAV_ITEMS.find((n) => n.id === (hoveredNav ?? (activeRoute === 'watch' ? 'discover' : activeRoute))) ??
-    NAV_ITEMS[0];
+    TAKEOVER_NAV.find(
+      (n) => n.id === (hoveredNav ?? (activeRoute === 'watch' ? 'discover' : activeRoute))
+    ) ?? TAKEOVER_NAV[0];
 
   return (
     <>
-      {/* Signature worksruthi 40px Ink Marquee Ticker (dismissible) */}
-      {tickerOpen && !takeoverOpen && (
+      {/* Signature worksruthi 40px Ink Marquee Ticker (auto-paused/hidden in Low-Data Mode) */}
+      {tickerOpen && !takeoverOpen && !lowDataMode && (
         <div
           role="region"
           aria-label="Site announcement"
@@ -132,7 +145,7 @@ export function TopBar({
       {/* Strict 3-Zone Top Navigation Bar on Warm Cream Paper */}
       <header className="sticky top-0 z-40 border-b border-[#1C1B1A]/15 bg-[#F3F3E9]/94 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-10">
-          {/* Zone 1: Single-element bold monumental wordmark */}
+          {/* Zone 1: Single-element monumental wordmark */}
           <a
             href="#/"
             onClick={(e) => {
@@ -144,12 +157,12 @@ export function TopBar({
             MIRU<span className="text-[#E33529]">.</span>
           </a>
 
-          {/* Zone 2: 5 clean single-line text links with spring shared layout underline */}
+          {/* Zone 2: 4 clean single-line text links */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium"
+            className="hidden md:flex items-center gap-8 text-sm font-medium"
           >
-            {NAV_ITEMS.map((item) => {
+            {PRIMARY_NAV.map((item) => {
               const isActive = activeRoute === item.id;
               return (
                 <a
@@ -180,7 +193,7 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zone 3: Primary action + signature full-screen takeover trigger */}
+          {/* Zone 3: Primary action + Takeover Menu trigger */}
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
@@ -207,11 +220,13 @@ export function TopBar({
         </div>
 
         {/* Elastic Cinnabar Reading Progress Ribbon */}
-        <motion.div
-          aria-hidden="true"
-          style={{ scaleX: smoothProgress, transformOrigin: '0% 50%' }}
-          className="pointer-events-none absolute inset-x-0 -bottom-[1px] h-[2.5px] bg-[#E33529]"
-        />
+        {!lowDataMode && (
+          <motion.div
+            aria-hidden="true"
+            style={{ scaleX: smoothProgress, transformOrigin: '0% 50%' }}
+            className="pointer-events-none absolute inset-x-0 -bottom-[1px] h-[2.5px] bg-[#E33529]"
+          />
+        )}
       </header>
 
       {/* Signature worksruthi Full-Screen Typography Takeover Menu */}
@@ -225,11 +240,35 @@ export function TopBar({
             className="fixed inset-0 z-50 flex flex-col justify-between bg-[#1C1B1A] text-[#F3F3E9] px-6 py-6 sm:px-10 lg:px-14"
           >
             {/* Top Bar inside Takeover */}
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="font-display text-3xl uppercase leading-none text-[#F3F3E9]">
                 MIRU<span className="text-[#E33529]">.</span>
               </span>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {onToggleLowData && (
+                  <button
+                    type="button"
+                    onClick={onToggleLowData}
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-sm border px-3 font-mono text-xs uppercase cursor-pointer ${
+                      lowDataMode
+                        ? 'border-[#E33529] bg-[#E33529] text-[#F3F3E9]'
+                        : 'border-[#F3F3E9]/25 text-[#F3F3E9] hover:border-[#E33529]'
+                    }`}
+                  >
+                    {lowDataMode ? (
+                      <>
+                        <WifiOff className="h-3.5 w-3.5" />
+                        Low-Data On
+                      </>
+                    ) : (
+                      <>
+                        <Wifi className="h-3.5 w-3.5" />
+                        Low-Data Off
+                      </>
+                    )}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => toggleSfxMuted()}
@@ -247,6 +286,7 @@ export function TopBar({
                     </>
                   )}
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -267,7 +307,7 @@ export function TopBar({
                 aria-label="Full-screen menu"
                 className="flex flex-col items-start gap-2 sm:gap-3 lg:col-span-8"
               >
-                {NAV_ITEMS.map((item) => {
+                {TAKEOVER_NAV.map((item) => {
                   const isActive = activeRoute === item.id;
                   const upper = item.label.toUpperCase();
                   return (
@@ -283,7 +323,7 @@ export function TopBar({
                       className="group flex items-center gap-4 text-left cursor-pointer"
                     >
                       <span
-                        className={`roll-link font-display text-5xl uppercase sm:text-7xl lg:text-[5.5rem] ${
+                        className={`roll-link font-display text-5xl uppercase sm:text-7xl lg:text-[5.25rem] ${
                           isActive ? 'text-[#E33529]' : 'text-[#F3F3E9]'
                         }`}
                       >
@@ -309,7 +349,7 @@ export function TopBar({
                 })}
               </nav>
 
-              {featuredPoster && (
+              {featuredPoster && !lowDataMode && (
                 <div className="hidden lg:flex lg:col-span-4 justify-end">
                   <motion.div
                     animate={{ rotate: activeNavMeta.tilt, scale: hoveredNav ? 1.03 : 1 }}
@@ -332,7 +372,7 @@ export function TopBar({
 
             {/* Takeover Footer */}
             <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#F3F3E9]/15 pt-5 font-mono text-xs text-[#A09C92]">
-              <p>powered live by anipm.pk + 5-server failover</p>
+              <p>Less searching. Less buffering. More anime.</p>
               <button
                 type="button"
                 onClick={() => {

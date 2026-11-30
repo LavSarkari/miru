@@ -12,6 +12,9 @@ import {
   ChevronDown,
   Play,
   RotateCcw,
+  Sparkles,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   formatClock,
@@ -25,7 +28,9 @@ import {
 import type {
   AnimeTitle,
   AudioLang,
+  JourneyStats,
   RecentEpisodeItem,
+  SavedTitle,
   WatchProgress,
 } from '../types/anipm';
 import { playDialTick, playStampThump } from '../utils/soundFx';
@@ -34,11 +39,18 @@ import { PolaroidDeck } from './PolaroidDeck';
 import { MoodPlayground } from './MoodPlayground';
 
 interface DiscoverViewProps {
+  watchlist: SavedTitle[];
   history: WatchProgress[];
+  journeyStats: JourneyStats;
+  lowDataMode: boolean;
+  preferredLang: AudioLang;
   isSaved: (anilistId: number) => boolean;
   onToggleWatchlist: (anime: AnimeTitle) => void;
+  onToggleLowData: () => void;
   onWatch: (anilistId: number, episode?: number, lang?: AudioLang, start?: number) => void;
   onFeaturedLoaded?: (featured: AnimeTitle) => void;
+  onOpenMyAnime?: () => void;
+  onOpenSchedule?: () => void;
   onOpenStudio?: () => void;
 }
 
@@ -66,38 +78,40 @@ const GENRES = [
   'Thriller',
 ];
 
-const KINETIC_PHRASES = [
-  'HITS DIFFERENT',
-  'PLAYS INSTANTLY',
-  'NEVER BUFFERS',
-  'STAYS WITH YOU',
-];
+const KINETIC_WORDS = ['ANIME', 'STORIES', 'CONTINUITY', 'SIGNAL'];
 
 const FAQS = [
   {
-    q: 'Why does Miru have 5 different streaming servers?',
-    a: 'If one embed host is down, region-blocked, or refuses to run inside a sandboxed preview frame, Miru automatically fails over across VidNest, VidLink, VidSrc, anipm.pk, and ani.pm so your episode actually plays.',
+    q: 'How does Smart Source Recovery work?',
+    a: 'When you open an episode, Miru starts the active stream. If playback fails or the preview frame is sandboxed, Miru detects it, switches to the next live source, and notifies you clearly—preserving exact seek position where two-way SDK sync is supported and carrying your episode and language across failover hosts.',
   },
   {
-    q: 'Do I need an account to save my watchlist or resume episodes?',
-    a: 'Nope. Your Watchlist bookmarks and exact episode resume timestamps are stored locally in your browser so you can pick up right where you left off with zero sign-in walls.',
+    q: 'How does Miru personalize recommendations?',
+    a: 'As you mark titles as Watching, Completed, or give them a 1–10 personal rating in My Anime, Miru weighs your favorite genres and studios to surface fresh picks while filtering out shows you have already finished or dropped.',
   },
   {
-    q: 'How are weekly release schedule times calculated?',
-    a: 'Every upcoming broadcast is fetched live from the ani.pm Partner API (with AniList GraphQL failover) and converted automatically into your device’s local timezone.',
+    q: 'Is Miru built for India-first schedules and low bandwidth?',
+    a: 'Yes. The Release Schedule defaults to IST (Asia/Kolkata) with one-click switching to your local timezone, audio preferences are freely configurable across Japanese Sub, English Dub, and Hindi (via VidNest), and Low-Data Mode trims heavy previews and animations.',
   },
   {
     q: 'Can I embed these anime players on my own website?',
-    a: 'Yes! Open the Embed Studio tab to customize player colors, starting timestamps, subtitles, and audio tracks, send live postMessage commands, and copy ready-to-paste iframe or JS SDK snippets.',
+    a: 'Yes! Open Embed Studio to configure starting timestamps, colors, subtitles, and audio tracks, fire live postMessage commands, and copy ready-to-paste iframe or JS SDK snippets.',
   },
 ];
 
 export function DiscoverView({
+  watchlist,
   history,
+  journeyStats,
+  lowDataMode,
+  preferredLang,
   isSaved,
   onToggleWatchlist,
+  onToggleLowData,
   onWatch,
   onFeaturedLoaded,
+  onOpenMyAnime,
+  onOpenSchedule,
   onOpenStudio,
 }: DiscoverViewProps) {
   const [spotlight, setSpotlight] = useState<AnimeTitle[]>([]);
@@ -105,9 +119,15 @@ export function DiscoverView({
   const [spotlightLoading, setSpotlightLoading] = useState(true);
   const [spotlightError, setSpotlightError] = useState<string | null>(null);
 
-  const [phraseIndex, setPhraseIndex] = useState(0);
+  const [wordIndex, setWordIndex] = useState(0);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [stampBurst, setStampBurst] = useState(0);
+
+  // Smart Personalized Recommendations driven by journeyStats.topGenres
+  const [recs, setRecs] = useState<AnimeTitle[]>([]);
+  const [recsLoading, setRecsLoading] = useState(true);
+  const primaryTasteGenre = journeyStats.topGenres[0] ?? 'Fantasy';
+  const hasPersonalTaste = journeyStats.topGenres.length > 0;
 
   const [range, setRange] = useState<TopRange>('week');
   const [format, setFormat] = useState<string>('All');
@@ -133,11 +153,12 @@ export function DiscoverView({
   const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
+    if (lowDataMode) return;
     const id = window.setInterval(() => {
-      setPhraseIndex((prev) => (prev + 1) % KINETIC_PHRASES.length);
+      setWordIndex((prev) => (prev + 1) % KINETIC_WORDS.length);
     }, 2800);
     return () => window.clearInterval(id);
-  }, []);
+  }, [lowDataMode]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -162,6 +183,34 @@ export function DiscoverView({
 
     return () => controller.abort();
   }, [retryToken, onFeaturedLoaded]);
+
+  // Fetch personalized recommendations based on top liked/completed genre
+  useEffect(() => {
+    const controller = new AbortController();
+    setRecsLoading(true);
+
+    getTopAnime(
+      { range: 'all', genre: primaryTasteGenre, limit: 12, adult: false },
+      controller.signal
+    )
+      .then((res) => {
+        const excluded = new Set(
+          watchlist
+            .filter((w) => w.status === 'completed' || w.status === 'dropped')
+            .map((w) => w.anilistId)
+        );
+        const filtered = res.data.filter((item) => !excluded.has(item.anilistId));
+        setRecs(filtered.slice(0, 6));
+      })
+      .catch(() => {
+        setRecs([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRecsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [primaryTasteGenre, watchlist]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -248,6 +297,7 @@ export function DiscoverView({
   };
 
   const handleLedgerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lowDataMode) return;
     const rect = e.currentTarget.getBoundingClientRect();
     previewRawX.set(e.clientX - rect.left + 26);
     previewRawY.set(e.clientY - rect.top - 110);
@@ -258,66 +308,102 @@ export function DiscoverView({
 
   return (
     <div className="pb-24">
-      {/* 1. Signature worksruthi Editorial Statement Hero + Physics-Draggable Polaroid Deck */}
+      {/* 1. Central Promise Hero + Physics-Draggable Polaroid Deck */}
       <section
-        aria-label="Featured anime exhibit"
+        aria-label="Miru home spotlight"
         className="border-b-2 border-[#1C1B1A] bg-[#F3F3E9]"
       >
         <div className="mx-auto max-w-[1440px] px-4 pt-10 pb-12 sm:px-6 lg:px-10 lg:pt-14 lg:pb-16">
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-center">
-            {/* Left: Monumental Condensed Display Type + Blinking Red Caret + Featured Copy */}
+            {/* Left: Brand Promise Statement + Featured Screening */}
             <div className="lg:col-span-7">
-              <div className="inline-flex flex-col">
-                <span className="font-hand text-2xl leading-none text-[#E33529]">
-                  meet miru — an anime exhibit with chutzpah
-                </span>
-                <svg
-                  viewBox="0 0 240 12"
-                  fill="none"
-                  aria-hidden="true"
-                  className="mt-1 h-2.5 w-52 text-[#E33529]"
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex flex-col">
+                  <span className="font-hand text-2xl leading-none text-[#E33529]">
+                    miru — designed around the viewer
+                  </span>
+                  <svg
+                    viewBox="0 0 240 12"
+                    fill="none"
+                    aria-hidden="true"
+                    className="mt-1 h-2.5 w-48 text-[#E33529]"
+                  >
+                    <motion.path
+                      d="M2 8.5C58 2.5 142 2 238 7.5"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      initial={lowDataMode ? false : { pathLength: 0 }}
+                      animate={{ pathLength: 1 }}
+                      transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                    />
+                  </svg>
+                </div>
+
+                {/* Lightweight Low-Data Mode toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    playDialTick(560);
+                    onToggleLowData();
+                  }}
+                  aria-pressed={lowDataMode}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-sm border-[1.5px] px-2.5 font-mono text-[11px] font-semibold uppercase transition-colors cursor-pointer whitespace-nowrap ${
+                    lowDataMode
+                      ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#F3F3E9]'
+                      : 'border-[#1C1B1A]/30 bg-[#FAF9F3] text-[#6B6862] hover:border-[#1C1B1A] hover:text-[#1C1B1A]'
+                  }`}
                 >
-                  <motion.path
-                    d="M2 8.5C58 2.5 142 2 238 7.5"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    initial={{ pathLength: 0 }}
-                    animate={{ pathLength: 1 }}
-                    transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-                  />
-                </svg>
+                  {lowDataMode ? (
+                    <>
+                      <WifiOff className="h-3 w-3 text-[#E33529]" />
+                      Low-Data Active
+                    </>
+                  ) : (
+                    <>
+                      <Wifi className="h-3 w-3" />
+                      Low-Data Mode
+                    </>
+                  )}
+                </button>
               </div>
 
-              <h1 className="mt-4 font-display text-5xl uppercase leading-[0.94] tracking-tight text-[#1C1B1A] sm:text-7xl xl:text-[5.25rem]">
-                ANIME THAT
+              <h1 className="mt-4 font-display text-5xl uppercase leading-[0.94] tracking-tight text-[#1C1B1A] sm:text-7xl xl:text-[5rem]">
+                LESS SEARCHING.
                 <br />
+                LESS BUFFERING.
+                <br />
+                MORE{' '}
                 <span className="inline-flex items-baseline text-[#E33529]">
                   <AnimatePresence mode="wait">
                     <motion.span
-                      key={KINETIC_PHRASES[phraseIndex]}
-                      initial={{ opacity: 0, y: 14 }}
+                      key={KINETIC_WORDS[wordIndex]}
+                      initial={lowDataMode ? false : { opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -14 }}
-                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                      exit={{ opacity: 0, y: -12 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                       className="inline-block"
                     >
-                      {KINETIC_PHRASES[phraseIndex]}
+                      {KINETIC_WORDS[wordIndex]}
                     </motion.span>
                   </AnimatePresence>
                   <span className="hero-caret" aria-hidden="true" />
                 </span>
               </h1>
 
+              <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#45433E] sm:text-[15px]">
+                A streamlined anime discovery and viewing experience with automatic source recovery, IST airing alerts, and universal watch continuity.
+              </p>
+
               {/* Active Featured Title Editorial Callout */}
               {spotlightLoading ? (
-                <div className="mt-8 space-y-3 max-w-xl">
+                <div className="mt-7 space-y-3 max-w-xl">
                   <div className="h-5 w-44 rounded-sm bg-[#1C1B1A]/10 animate-pulse" />
                   <div className="h-9 w-4/5 rounded-sm bg-[#1C1B1A]/12 animate-pulse" />
-                  <div className="h-16 w-full rounded-sm bg-[#1C1B1A]/8 animate-pulse" />
+                  <div className="h-14 w-full rounded-sm bg-[#1C1B1A]/8 animate-pulse" />
                 </div>
               ) : spotlightError || !hero ? (
-                <div className="mt-8 max-w-lg rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-6">
+                <div className="mt-7 max-w-lg rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-6">
                   <p className="font-display text-xl uppercase text-[#1C1B1A]">
                     Could not load featured titles
                   </p>
@@ -337,50 +423,48 @@ export function DiscoverView({
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={hero.anilistId}
-                    initial={{ opacity: 0, y: 8 }}
+                    initial={lowDataMode ? false : { opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className="mt-8 max-w-xl border-t-[1.5px] border-[#1C1B1A]/20 pt-6"
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    className="mt-7 max-w-xl border-t-[1.5px] border-[#1C1B1A]/20 pt-5"
                   >
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <p className="font-mono text-xs font-medium text-[#6B6862] tabular-nums">
-                        Spotlight {String(spotlightIndex + 1).padStart(2, '0')} /{' '}
-                        {String(spotlight.length).padStart(2, '0')} ·{' '}
-                        {[
-                          hero.format,
-                          hero.year,
-                          hero.score ? `Score ${hero.score.toFixed(1)}` : null,
-                          hero.episodes.sub > 0 ? `${hero.episodes.sub} Sub` : null,
-                          hero.episodes.dub > 0 ? `${hero.episodes.dub} Dub` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    </div>
+                    <p className="font-mono text-xs font-medium text-[#6B6862] tabular-nums">
+                      Spotlight {String(spotlightIndex + 1).padStart(2, '0')} /{' '}
+                      {String(spotlight.length).padStart(2, '0')} ·{' '}
+                      {[
+                        hero.format,
+                        hero.year,
+                        hero.score ? `Score ${hero.score.toFixed(1)}` : null,
+                        hero.episodes.sub > 0 ? `${hero.episodes.sub} Sub` : null,
+                        hero.episodes.dub > 0 ? `${hero.episodes.dub} Dub` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
 
-                    <h2 className="mt-2 font-display text-3xl uppercase leading-[1.02] text-[#1C1B1A] text-balance sm:text-4xl">
+                    <h2 className="mt-1.5 font-display text-3xl uppercase leading-[1.02] text-[#1C1B1A] text-balance sm:text-4xl">
                       {hero.title}
                     </h2>
 
                     {hero.synopsis && (
-                      <p className="mt-3 text-[15px] leading-[1.68] text-[#45433E] line-clamp-3">
+                      <p className="mt-2.5 text-[15px] leading-[1.65] text-[#45433E] line-clamp-2">
                         {hero.synopsis}
                       </p>
                     )}
 
                     {hero.genres.length > 0 && (
-                      <p className="mt-2.5 font-mono text-xs text-[#6B6862]">
+                      <p className="mt-2 font-mono text-xs text-[#6B6862]">
                         {hero.genres.slice(0, 5).join(' · ')}
                         {hero.views != null ? ` · ${formatCompactNumber(hero.views)} weekly plays` : ''}
                       </p>
                     )}
 
-                    <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <div className="mt-5 flex flex-wrap items-center gap-3">
                       <motion.button
                         type="button"
                         whileTap={{ scale: 0.96 }}
-                        onClick={() => onWatch(hero.anilistId, 1, 'sub')}
+                        onClick={() => onWatch(hero.anilistId, 1, preferredLang)}
                         data-cursor="SCREEN EP 01"
                         className="poster-card-lift inline-flex h-12 items-center gap-2.5 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#E33529] px-6 font-mono text-xs font-semibold uppercase tracking-wide text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
                       >
@@ -388,7 +472,6 @@ export function DiscoverView({
                         Watch Episode 01
                       </motion.button>
 
-                      {/* Rubber-Stamp Burst Bookmark Button */}
                       <div className="relative">
                         <motion.button
                           type="button"
@@ -399,12 +482,12 @@ export function DiscoverView({
                           {heroSaved ? (
                             <>
                               <BookmarkCheck className="h-4 w-4 text-[#E33529]" />
-                              Saved
+                              Tracked
                             </>
                           ) : (
                             <>
                               <Bookmark className="h-4 w-4" />
-                              Save to List
+                              Track Anime
                             </>
                           )}
                         </motion.button>
@@ -420,7 +503,7 @@ export function DiscoverView({
                               aria-hidden="true"
                               className="pointer-events-none absolute -right-3 -top-3 rounded-sm border-2 border-[#E33529] bg-[#FAF9F3] px-2 py-0.5 font-display text-xs uppercase text-[#E33529] shadow-[2px_2px_0_0_#1C1B1A]"
                             >
-                              PINNED!
+                              TRACKED!
                             </motion.span>
                           )}
                         </AnimatePresence>
@@ -431,71 +514,132 @@ export function DiscoverView({
               )}
             </div>
 
-            {/* Right: Physics-Draggable Polaroid Throw Deck */}
+            {/* Right: Physics-Draggable Polaroid Throw Deck (or Lightweight Plate in Low-Data Mode) */}
             <div className="flex flex-col items-center lg:col-span-5 lg:items-end">
               {spotlightLoading ? (
                 <div className="h-[430px] w-72 rounded-sm border-[1.5px] border-[#1C1B1A]/20 bg-[#FAF9F3] p-3 animate-pulse sm:w-80" />
               ) : hero ? (
-                <PolaroidDeck
-                  items={spotlight}
-                  activeIndex={spotlightIndex}
-                  onStep={stepSpotlight}
-                  onSelectIndex={setSpotlightIndex}
-                  onWatch={(anime) => onWatch(anime.anilistId, 1, 'sub')}
-                />
+                lowDataMode ? (
+                  <button
+                    type="button"
+                    onClick={() => onWatch(hero.anilistId, 1, preferredLang)}
+                    className="w-72 rounded-sm border-2 border-[#1C1B1A] bg-[#FAF9F3] p-4 text-left shadow-[6px_6px_0_0_#1C1B1A] cursor-pointer"
+                  >
+                    <p className="font-mono text-[11px] uppercase text-[#E33529]">
+                      Low-Data Plate · #{String(spotlightIndex + 1).padStart(2, '0')}
+                    </p>
+                    <p className="mt-2 font-display text-3xl uppercase leading-none text-[#1C1B1A]">
+                      {hero.title}
+                    </p>
+                    <p className="mt-3 font-mono text-xs text-[#6B6862]">
+                      {[hero.format, hero.year, hero.score ? `${hero.score.toFixed(1)} ★` : null]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                    <p className="mt-4 font-mono text-xs font-semibold uppercase text-[#E33529]">
+                      Press to stream →
+                    </p>
+                  </button>
+                ) : (
+                  <PolaroidDeck
+                    items={spotlight}
+                    activeIndex={spotlightIndex}
+                    onStep={stepSpotlight}
+                    onSelectIndex={setSpotlightIndex}
+                    onWatch={(anime) => onWatch(anime.anilistId, 1, preferredLang)}
+                  />
+                )
               ) : null}
             </div>
           </div>
 
-          {/* 4-Column Full-Width Editorial Highlights Row Below Hero Split */}
-          <div className="mt-12 grid grid-cols-2 gap-6 border-t-[1.5px] border-[#1C1B1A]/20 pt-7 lg:grid-cols-4">
-            <div>
-              <p className="font-mono text-xs text-[#E33529] tabular-nums">01.</p>
-              <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
-                5-Server Failover
-              </p>
-              <p className="mt-0.5 text-xs text-[#6B6862]">
-                Auto-switches across VidNest, VidLink, VidSrc &amp; ani.pm
-              </p>
+          {/* 4-Column Full-Width Anime Journey Pulse OR Miru Core Pillars */}
+          {journeyStats.totalTracked > 0 || journeyStats.followed > 0 ? (
+            <div className="mt-12 grid grid-cols-2 gap-4 border-t-[1.5px] border-[#1C1B1A]/20 pt-7 sm:grid-cols-5">
+              {[
+                { label: 'Completed', value: journeyStats.completed, accent: true },
+                { label: 'Watching', value: journeyStats.watching, accent: false },
+                { label: 'Planned', value: journeyStats.planned, accent: false },
+                { label: 'Followed Drops', value: journeyStats.followed, accent: false },
+                { label: 'Hours Watched', value: `${journeyStats.hoursWatched}h`, accent: false },
+              ].map((stat) => (
+                <button
+                  key={stat.label}
+                  type="button"
+                  onClick={onOpenMyAnime}
+                  className="group rounded-sm border-[1.5px] border-[#1C1B1A]/20 bg-[#FAF9F3] px-4 py-3 text-left transition-colors hover:border-[#1C1B1A] cursor-pointer"
+                >
+                  <p className="font-mono text-[11px] uppercase text-[#6B6862]">
+                    {stat.label}
+                  </p>
+                  <p
+                    className={`mt-1 font-display text-3xl leading-none tabular-nums ${
+                      stat.accent ? 'text-[#E33529]' : 'text-[#1C1B1A]'
+                    }`}
+                  >
+                    {stat.value}
+                  </p>
+                </button>
+              ))}
             </div>
-            <div>
-              <p className="font-mono text-xs text-[#E33529] tabular-nums">02.</p>
-              <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
-                Sub, Dub &amp; VOSTFR
-              </p>
-              <p className="mt-0.5 text-xs text-[#6B6862]">
-                Instant track toggling with optional hardsub preference
-              </p>
+          ) : (
+            <div className="mt-12 grid grid-cols-2 gap-6 border-t-[1.5px] border-[#1C1B1A]/20 pt-7 lg:grid-cols-4">
+              <div>
+                <p className="font-mono text-xs text-[#E33529] tabular-nums">01.</p>
+                <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
+                  Smart Source Recovery
+                </p>
+                <p className="mt-0.5 text-xs text-[#6B6862]">
+                  Auto-detects playback failures &amp; recovers across 5 hosts
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSchedule}
+                className="text-left group cursor-pointer"
+              >
+                <p className="font-mono text-xs text-[#E33529] tabular-nums">02.</p>
+                <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A] group-hover:text-[#E33529] transition-colors">
+                  India-First IST Schedule
+                </p>
+                <p className="mt-0.5 text-xs text-[#6B6862]">
+                  Asia/Kolkata release times + Sub, Dub &amp; Hindi options
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenMyAnime}
+                className="text-left group cursor-pointer"
+              >
+                <p className="font-mono text-xs text-[#E33529] tabular-nums">03.</p>
+                <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A] group-hover:text-[#E33529] transition-colors">
+                  Anime Journey Tracking
+                </p>
+                <p className="mt-0.5 text-xs text-[#6B6862]">
+                  Watching, Completed, Planned, ratings &amp; shareable lists
+                </p>
+              </button>
+              <div>
+                <p className="font-mono text-xs text-[#E33529] tabular-nums">04.</p>
+                <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
+                  Viewer-First Controls
+                </p>
+                <p className="mt-0.5 text-xs text-[#6B6862]">
+                  Spoiler Guard, Episode Intelligence, Skip OP/ED &amp; Low-Data
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="font-mono text-xs text-[#E33529] tabular-nums">03.</p>
-              <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
-                Local Timetable
-              </p>
-              <p className="mt-0.5 text-xs text-[#6B6862]">
-                Weekly simulcast drops synced to your timezone
-              </p>
-            </div>
-            <div>
-              <p className="font-mono text-xs text-[#E33529] tabular-nums">04.</p>
-              <p className="mt-1 font-display text-xl uppercase text-[#1C1B1A]">
-                Open Embed Studio
-              </p>
-              <p className="mt-0.5 text-xs text-[#6B6862]">
-                Live two-way postMessage playground &amp; snippet export
-              </p>
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
       <div className="mx-auto max-w-[1440px] px-4 pt-14 sm:px-6 lg:px-10">
-        {/* 2. Continue Watching Shelf (Scrapbook Stubs) */}
+        {/* 2. Continue Watching Shelf */}
         {history.length > 0 && (
           <section aria-labelledby="continue-heading" className="mb-16">
             <div className="mb-5 flex items-baseline justify-between gap-4">
               <div>
-                <p className="font-hand text-xl text-[#E33529]">pick up where you left off</p>
+                <p className="font-hand text-xl text-[#E33529]">exact timestamp continuity</p>
                 <h2
                   id="continue-heading"
                   className="font-display text-3xl uppercase leading-none text-[#1C1B1A] sm:text-4xl"
@@ -529,11 +673,13 @@ export function DiscoverView({
                     }
                     className="poster-card-lift group flex items-center gap-4 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-3 text-left cursor-pointer"
                   >
-                    <AnimePoster
-                      src={item.poster}
-                      title={item.title}
-                      className="h-20 w-14 shrink-0 border border-[#1C1B1A]/20"
-                    />
+                    {!lowDataMode && (
+                      <AnimePoster
+                        src={item.poster}
+                        title={item.title}
+                        className="h-20 w-14 shrink-0 border border-[#1C1B1A]/20"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-display text-lg uppercase leading-tight text-[#1C1B1A]">
                         {item.title}
@@ -560,12 +706,128 @@ export function DiscoverView({
           </section>
         )}
 
-        {/* 3. Section 01: B-Roll & Top Charts */}
+        {/* 3. Smart Anime Discovery — Personalized Recommendations */}
+        <section aria-labelledby="recs-heading" className="mb-20">
+          <div className="mb-6 flex flex-col gap-2 border-b-2 border-[#1C1B1A] pb-5 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="inline-flex items-center gap-1.5 font-hand text-xl text-[#E33529]">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                {hasPersonalTaste
+                  ? `because you gravitate toward ${journeyStats.topGenres.slice(0, 2).join(' & ')}`
+                  : 'smart discovery · track or rate a title to personalize'}
+              </p>
+              <h2
+                id="recs-heading"
+                className="mt-1 font-display text-4xl uppercase leading-none text-[#1C1B1A] sm:text-5xl"
+              >
+                PICKED FOR YOU
+              </h2>
+            </div>
+
+            {onOpenMyAnime && (
+              <button
+                type="button"
+                onClick={onOpenMyAnime}
+                className="font-mono text-xs font-semibold uppercase text-[#1C1B1A] underline decoration-[#E33529] decoration-2 underline-offset-4 hover:text-[#E33529] cursor-pointer self-start sm:self-auto"
+              >
+                Tune taste in My Anime →
+              </button>
+            )}
+          </div>
+
+          {recsLoading ? (
+            <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-6">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="aspect-[2/3] rounded-sm bg-[#E5E4D7] animate-pulse"
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 lg:grid-cols-6">
+              {recs.map((anime) => {
+                const tracked = isSaved(anime.anilistId);
+                return (
+                  <article key={anime.anilistId} className="group flex flex-col">
+                    <div className="poster-card-lift relative aspect-[2/3] overflow-hidden rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-1.5">
+                      <button
+                        type="button"
+                        data-cursor="WATCH ↗"
+                        onClick={() => onWatch(anime.anilistId, 1, preferredLang)}
+                        className="block h-full w-full overflow-hidden text-left cursor-pointer"
+                      >
+                        {lowDataMode ? (
+                          <div className="flex h-full w-full flex-col justify-between bg-[#1C1B1A] p-3 text-[#F3F3E9]">
+                            <span className="font-mono text-[10px] uppercase text-[#E33529]">
+                              {primaryTasteGenre}
+                            </span>
+                            <span className="font-display text-xl uppercase leading-tight line-clamp-4">
+                              {anime.title}
+                            </span>
+                          </div>
+                        ) : (
+                          <AnimePoster
+                            src={anime.poster}
+                            title={anime.title}
+                            className="h-full w-full"
+                            imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                          />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playStampThump();
+                          onToggleWatchlist(anime);
+                        }}
+                        aria-label={tracked ? `Remove ${anime.title}` : `Plan to watch ${anime.title}`}
+                        className={`absolute right-2.5 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-sm border border-[#1C1B1A] transition-colors cursor-pointer ${
+                          tracked
+                            ? 'bg-[#E33529] text-[#F3F3E9]'
+                            : 'bg-[#FAF9F3]/95 text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9]'
+                        }`}
+                      >
+                        {tracked ? (
+                          <BookmarkCheck className="h-3.5 w-3.5" />
+                        ) : (
+                          <Bookmark className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onWatch(anime.anilistId, 1, preferredLang)}
+                      className="mt-3 text-left cursor-pointer"
+                    >
+                      <h3 className="text-sm font-semibold leading-snug text-[#1C1B1A] line-clamp-1 group-hover:text-[#E33529]">
+                        {anime.title}
+                      </h3>
+                      <p className="mt-0.5 font-mono text-[11px] text-[#6B6862] tabular-nums truncate">
+                        {[
+                          anime.format,
+                          anime.score ? `${anime.score.toFixed(1)} ★` : null,
+                          anime.episodes.sub > 0 ? `${anime.episodes.sub} ep` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Section 01: Trending & Popular */}
         <section aria-labelledby="charts-heading" className="mb-20">
           <div className="mb-8 flex flex-col gap-5 border-b-2 border-[#1C1B1A] pb-6 lg:flex-row lg:items-end lg:justify-between">
             <div>
               <p className="font-hand text-xl text-[#E33529]">
-                01. what everyone&apos;s obsessed with
+                01. trending &amp; popular right now
               </p>
               <h2
                 id="charts-heading"
@@ -692,15 +954,17 @@ export function DiscoverView({
                     key={anime.anilistId}
                     type="button"
                     data-cursor={`PLAY #${String(idx + 1).padStart(2, '0')} ↗`}
-                    onClick={() => onWatch(anime.anilistId, 1, 'sub')}
+                    onClick={() => onWatch(anime.anilistId, 1, preferredLang)}
                     className="poster-card-lift group flex gap-4 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-4 text-left cursor-pointer"
                   >
-                    <AnimePoster
-                      src={anime.poster}
-                      title={anime.title}
-                      className="h-40 w-28 shrink-0 border border-[#1C1B1A]/20"
-                      imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
-                    />
+                    {!lowDataMode && (
+                      <AnimePoster
+                        src={anime.poster}
+                        title={anime.title}
+                        className="h-40 w-28 shrink-0 border border-[#1C1B1A]/20"
+                        imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
+                    )}
                     <div className="flex min-w-0 flex-1 flex-col justify-between">
                       <div>
                         <div className="flex items-baseline justify-between gap-2">
@@ -754,25 +1018,38 @@ export function DiscoverView({
                       <button
                         type="button"
                         data-cursor="WATCH ↗"
-                        onClick={() => onWatch(anime.anilistId, 1, 'sub')}
+                        onClick={() => onWatch(anime.anilistId, 1, preferredLang)}
                         className="text-left focus-visible:outline-none cursor-pointer"
                       >
                         <div className="poster-card-lift relative aspect-[2/3] overflow-hidden rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-1.5">
                           <div className="relative h-full w-full overflow-hidden">
-                            <AnimePoster
-                              src={anime.poster}
-                              title={anime.title}
-                              className="h-full w-full"
-                              imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
-                            />
-                            <div
-                              className="absolute inset-0 bg-gradient-to-t from-[#1C1B1A]/85 via-transparent to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100"
-                              aria-hidden="true"
-                            />
-                            <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 font-mono text-[11px] font-semibold uppercase text-[#F3F3E9] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                              <Play className="h-3 w-3 fill-current text-[#E33529]" />
-                              Watch
-                            </span>
+                            {lowDataMode ? (
+                              <div className="flex h-full w-full flex-col justify-between bg-[#1C1B1A] p-3 text-[#F3F3E9]">
+                                <span className="font-mono text-[10px] text-[#E33529]">
+                                  #{String(idx + 4).padStart(2, '0')}
+                                </span>
+                                <span className="font-display text-lg uppercase leading-tight line-clamp-4">
+                                  {anime.title}
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                <AnimePoster
+                                  src={anime.poster}
+                                  title={anime.title}
+                                  className="h-full w-full"
+                                  imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                                />
+                                <div
+                                  className="absolute inset-0 bg-gradient-to-t from-[#1C1B1A]/85 via-transparent to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+                                  aria-hidden="true"
+                                />
+                                <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 font-mono text-[11px] font-semibold uppercase text-[#F3F3E9] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                  <Play className="h-3 w-3 fill-current text-[#E33529]" />
+                                  Watch
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -803,10 +1080,14 @@ export function DiscoverView({
           )}
         </section>
 
-        {/* 4. Interactive Mood Roulette & Perforated Ticket Dispenser Invention */}
-        <MoodPlayground onWatch={onWatch} />
+        {/* 5. Interactive Mood Dial & Perforated Ticket Dispenser (hidden in Low-Data Mode for ultra-light browsing) */}
+        {!lowDataMode && (
+          <MoodPlayground
+            onWatch={(id, ep) => onWatch(id, ep ?? 1, preferredLang)}
+          />
+        )}
 
-        {/* 5. Section 02: Fresh Releases Ledger with Spring-Tracked Floating Polaroid Trail */}
+        {/* 6. Section 02: Recently Released Ledger */}
         <section aria-labelledby="recent-heading" className="mb-20">
           <div className="mb-6 flex flex-col gap-2 border-b-2 border-[#1C1B1A] pb-6 sm:flex-row sm:items-end sm:justify-between">
             <div>
@@ -817,11 +1098,13 @@ export function DiscoverView({
                 id="recent-heading"
                 className="mt-1 font-display text-4xl uppercase leading-none text-[#1C1B1A] sm:text-5xl"
               >
-                LATEST RELEASES
+                RECENTLY RELEASED
               </h2>
             </div>
             <p className="font-mono text-xs text-[#6B6862]">
-              Hover any row for B-roll preview · Click to stream
+              {lowDataMode
+                ? 'Lightweight text ledger active'
+                : 'Hover any row for B-roll preview · Click to stream'}
             </p>
           </div>
 
@@ -844,9 +1127,9 @@ export function DiscoverView({
               onPointerMove={handleLedgerPointerMove}
               onPointerLeave={() => setHoveredRelease(null)}
             >
-              {/* Floating Spring-Tracked B-Roll Polaroid Preview (desktop only) */}
+              {/* Floating Spring-Tracked B-Roll Polaroid Preview (desktop & standard mode only) */}
               <AnimatePresence>
-                {hoveredRelease && hoveredRelease.poster && (
+                {!lowDataMode && hoveredRelease && hoveredRelease.poster && (
                   <motion.div
                     aria-hidden="true"
                     style={{ x: previewX, y: previewY }}
@@ -879,17 +1162,27 @@ export function DiscoverView({
                     <button
                       key={`${ep.anilistId}-${ep.episode}-${ep.addedAt}`}
                       type="button"
-                      onMouseEnter={() => setHoveredRelease(ep)}
+                      onMouseEnter={() => !lowDataMode && setHoveredRelease(ep)}
                       onClick={() =>
-                        onWatch(ep.anilistId, ep.episode, ep.sub ? 'sub' : 'dub')
+                        onWatch(
+                          ep.anilistId,
+                          ep.episode,
+                          preferredLang === 'hindi'
+                            ? 'hindi'
+                            : ep.sub
+                              ? 'sub'
+                              : 'dub'
+                        )
                       }
                       className="group flex items-center gap-4 border-b border-[#1C1B1A]/15 py-4 px-2 -mx-2 text-left transition-colors duration-150 hover:bg-[#FAF9F3] cursor-pointer"
                     >
-                      <AnimePoster
-                        src={ep.poster}
-                        title={ep.title}
-                        className="h-16 w-11 shrink-0 border border-[#1C1B1A]/25"
-                      />
+                      {!lowDataMode && (
+                        <AnimePoster
+                          src={ep.poster}
+                          title={ep.title}
+                          className="h-16 w-11 shrink-0 border border-[#1C1B1A]/25"
+                        />
+                      )}
                       <div className="min-w-0 flex-1">
                         <h3 className="truncate font-display text-xl uppercase leading-tight text-[#1C1B1A] group-hover:text-[#E33529] transition-colors">
                           {ep.title}
@@ -935,7 +1228,7 @@ export function DiscoverView({
           )}
         </section>
 
-        {/* 6. Signature worksruthi "FAQs | before you ask" Spring Accordion */}
+        {/* 7. Signature worksruthi "FAQs | before you ask" Spring Accordion */}
         <section aria-labelledby="faq-heading">
           <div className="grid grid-cols-1 gap-10 border-t-2 border-[#1C1B1A] pt-12 lg:grid-cols-12">
             <div className="lg:col-span-4">
@@ -947,7 +1240,7 @@ export function DiscoverView({
                 FAQs &amp; HOW MIRU WORKS
               </h2>
               <p className="mt-4 text-sm leading-relaxed text-[#6B6862]">
-                Everything you need to know about our multi-server failover streams, local watchlist persistence, and open embed API.
+                Built around watch continuity, honest failover recovery, and India-first IST release tracking.
               </p>
               {onOpenStudio && (
                 <button

@@ -1,4 +1,8 @@
-export type AudioLang = 'sub' | 'dub' | 'vostfr';
+export type AudioLang = 'sub' | 'dub' | 'hindi' | 'vostfr';
+
+export type WatchStatus = 'watching' | 'completed' | 'planned' | 'dropped';
+
+export type EpisodeKindTag = 'canon' | 'recap' | 'filler' | 'special' | 'finale';
 
 export interface EpisodeCounts {
   total: number;
@@ -193,6 +197,71 @@ export interface SavedTitle {
   score: number | null;
   episodes: EpisodeCounts;
   savedAt: number;
+  status: WatchStatus;
+  userRating: number | null;
+  episodesWatched: number;
+  genres: string[];
+  studios: string[];
+  durationMinutes: number | null;
+}
+
+export interface FollowedRelease {
+  anilistId: number;
+  title: string;
+  poster: string | null;
+  nextEpisode?: number;
+  airingAt?: string;
+  followedAt: number;
+}
+
+export interface CollectionItemRef {
+  anilistId: number;
+  title: string;
+  poster: string | null;
+}
+
+export interface AnimeCollection {
+  id: string;
+  name: string;
+  description: string;
+  items: CollectionItemRef[];
+  createdAt: number;
+}
+
+export interface SubtitleStyle {
+  font: 'sans' | 'mono' | 'serif';
+  size: 'sm' | 'md' | 'lg';
+  color: string;
+  bgOpacity: number;
+  syncOffsetSec: number;
+}
+
+export interface EpisodeSkipRange {
+  introStart: number;
+  introEnd: number;
+  outroStart: number;
+}
+
+export interface ViewerPreferences {
+  preferredLang: AudioLang;
+  scheduleTimezone: 'IST' | 'LOCAL';
+  lowDataMode: boolean;
+  spoilerProtection: boolean;
+  autoSkipIntro: boolean;
+  subtitleStyle: SubtitleStyle;
+}
+
+export interface JourneyStats {
+  completed: number;
+  watching: number;
+  planned: number;
+  dropped: number;
+  followed: number;
+  totalTracked: number;
+  episodesWatched: number;
+  hoursWatched: number;
+  avgRating: number | null;
+  topGenres: string[];
 }
 
 export interface EmbedOptions {

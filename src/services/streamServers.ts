@@ -11,6 +11,8 @@ export interface StreamServer {
   sandboxSafe: boolean;
   requiresMalId: boolean;
   supportsLang: boolean;
+  supportsHindi: boolean;
+  preservesTimestamp: boolean;
   buildUrl: (params: {
     anilistId: number;
     malId?: number | null;
@@ -68,13 +70,15 @@ export const STREAM_SERVERS: StreamServer[] = [
     sandboxSafe: false,
     requiresMalId: false,
     supportsLang: true,
+    supportsHindi: false,
+    preservesTimestamp: true,
     buildUrl: ({ anilistId, episode, lang, start, accentColor, hardsub, autoplay }) =>
       buildEmbedUrl({
         origin: 'https://anipm.pk',
         idType: 'ani',
         id: String(anilistId),
         episode,
-        lang,
+        lang: lang === 'hindi' ? 'sub' : lang,
         start,
         hardsub,
         autoplay: autoplay ?? false,
@@ -91,13 +95,15 @@ export const STREAM_SERVERS: StreamServer[] = [
     sandboxSafe: false,
     requiresMalId: false,
     supportsLang: true,
+    supportsHindi: false,
+    preservesTimestamp: true,
     buildUrl: ({ anilistId, episode, lang, start, accentColor, hardsub, autoplay }) =>
       buildEmbedUrl({
         origin: 'https://ani.pm',
         idType: 'ani',
         id: String(anilistId),
         episode,
-        lang,
+        lang: lang === 'hindi' ? 'sub' : lang,
         start,
         hardsub,
         autoplay: autoplay ?? false,
@@ -114,8 +120,10 @@ export const STREAM_SERVERS: StreamServer[] = [
     sandboxSafe: true,
     requiresMalId: false,
     supportsLang: true,
+    supportsHindi: true,
+    preservesTimestamp: false,
     buildUrl: ({ anilistId, episode, lang }) => {
-      const track = lang === 'dub' ? 'dub' : 'sub';
+      const track = lang === 'hindi' ? 'hindi' : lang === 'dub' ? 'dub' : 'sub';
       return `https://vidnest.fun/anime/${anilistId}/${Math.max(1, episode)}/${track}`;
     },
   },
@@ -127,6 +135,8 @@ export const STREAM_SERVERS: StreamServer[] = [
     sandboxSafe: true,
     requiresMalId: true,
     supportsLang: true,
+    supportsHindi: false,
+    preservesTimestamp: false,
     buildUrl: ({ malId, episode, lang, accentColor }) => {
       if (!malId) return null;
       const track = lang === 'dub' ? 'dub' : 'sub';
@@ -152,6 +162,8 @@ export const STREAM_SERVERS: StreamServer[] = [
     sandboxSafe: true,
     requiresMalId: false,
     supportsLang: false,
+    supportsHindi: false,
+    preservesTimestamp: false,
     buildUrl: ({ anilistId, episode }) =>
       `https://vidsrc.su/embed/anime/${anilistId}/${Math.max(1, episode)}`,
   },
@@ -161,7 +173,13 @@ export function getServerById(id: StreamServerId): StreamServer {
   return STREAM_SERVERS.find((s) => s.id === id) ?? STREAM_SERVERS[0];
 }
 
-export function getDefaultServerId(malId?: number | null): StreamServerId {
+export function getDefaultServerId(
+  malId?: number | null,
+  preferredLang?: AudioLang
+): StreamServerId {
+  if (preferredLang === 'hindi') {
+    return 'vidnest';
+  }
   if (isSandboxedFrame()) {
     return malId ? 'vidlink' : 'vidnest';
   }

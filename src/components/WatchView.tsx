@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowLeft,
-  Bookmark,
-  BookmarkCheck,
+  Bell,
+  BellRing,
+  CheckCircle2,
   Code2,
   ExternalLink,
+  Eye,
+  EyeOff,
   FastForward,
+  FolderPlus,
   Maximize2,
   Pause,
   Play,
@@ -14,15 +19,18 @@ import {
   RefreshCw,
   Rewind,
   Server,
+  ShieldCheck,
   SkipBack,
   SkipForward,
   Sparkles,
+  Subtitles,
 } from 'lucide-react';
 import {
   formatClock,
   formatRuntime,
   getSeriesDetail,
 } from '../services/anipmApi';
+import { classifyEpisode } from '../utils/episodeIntelligence';
 import { playDialTick, playStampThump } from '../utils/soundFx';
 import {
   STREAM_SERVERS,
@@ -34,10 +42,17 @@ import {
 } from '../services/streamServers';
 import { useAnipmPlayer } from '../hooks/useAnipmPlayer';
 import type {
+  AnimeCollection,
   AnimeSeries,
   AnimeTitle,
   AudioLang,
+  CollectionItemRef,
+  EpisodeSkipRange,
+  SavedTitle,
+  SubtitleStyle,
+  ViewerPreferences,
   WatchProgress,
+  WatchStatus,
 } from '../types/anipm';
 import { AnimePoster } from './AnimePoster';
 
@@ -47,8 +62,24 @@ interface WatchViewProps {
   initialLang: AudioLang;
   initialStart?: number;
   savedProgress: WatchProgress | null;
-  isSaved: boolean;
-  onToggleWatchlist: (anime: AnimeTitle) => void;
+  trackedEntry: SavedTitle | null;
+  isFollowed: boolean;
+  collections: AnimeCollection[];
+  preferences: ViewerPreferences;
+  getSkipRange: (anilistId: number, episode: number) => EpisodeSkipRange;
+  onSetSkipRange: (anilistId: number, episode: number, range: EpisodeSkipRange) => void;
+  onSetAnimeStatus: (anime: AnimeTitle, status: WatchStatus) => void;
+  onSetAnimeRating: (anilistId: number, rating: number | null) => void;
+  onRemoveFromWatchlist: (anime: AnimeTitle) => void;
+  onToggleFollow: (item: {
+    anilistId: number;
+    title: string;
+    poster: string | null;
+    nextEpisode?: number;
+  }) => void;
+  onAddToCollection: (collectionId: string, item: CollectionItemRef) => void;
+  onUpdatePreferences: (patch: Partial<ViewerPreferences>) => void;
+  onUpdateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
   onRecordProgress: (entry: {
     anilistId: number;
     title: string;
@@ -64,6 +95,9 @@ interface WatchViewProps {
   onBack: () => void;
 }
 
+type RecoveryPhase = 'idle' | 'detecting' | 'recovered' | 'exhausted';
+type EpisodeFilter = 'all' | 'canon' | 'non-canon';
+
 const ACCENT_SWATCHES = [
   { hex: '#E33529', name: 'Cinnabar' },
   { hex: '#F2A900', name: 'Marigold' },
@@ -71,6 +105,8 @@ const ACCENT_SWATCHES = [
   { hex: '#10B981', name: 'Emerald' },
   { hex: '#1C1B1A', name: 'Ink' },
 ];
+
+const SUBTITLE_COLORS = ['#FFFFFF', '#FDE047', '#67E8F9', '#FCA5A5'];
 
 const BUCKET_SIZE = 50;
 
@@ -80,8 +116,19 @@ export function WatchView({
   initialLang,
   initialStart,
   savedProgress,
-  isSaved,
-  onToggleWatchlist,
+  trackedEntry,
+  isFollowed,
+  collections,
+  preferences,
+  getSkipRange,
+  onSetSkipRange,
+  onSetAnimeStatus,
+  onSetAnimeRating,
+  onRemoveFromWatchlist,
+  onToggleFollow,
+  onAddToCollection,
+  onUpdatePreferences,
+  onUpdateSubtitleStyle,
   onRecordProgress,
   onSyncRoute,
   onOpenStudio,
@@ -100,17 +147,30 @@ export function WatchView({
   const [theaterMode, setTheaterMode] = useState(false);
   const [bucketIndex, setBucketIndex] = useState(0);
   const [jumpInput, setJumpInput] = useState('');
-  const [stampBurst, setStampBurst] = useState(0);
+  const [epFilter, setEpFilter] = useState<EpisodeFilter>('all');
 
+  // Panels
+  const [subtitlePanelOpen, setSubtitlePanelOpen] = useState(false);
+  const [skipEditorOpen, setSkipEditorOpen] = useState(false);
+  const [collectionFeedback, setCollectionFeedback] = useState<string | null>(null);
+
+  // Smart Source Recovery state
   const [serverId, setServerId] = useState<StreamServerId>(() =>
-    getDefaultServerId(null)
+    getDefaultServerId(null, initialLang)
   );
   const [failedServers, setFailedServers] = useState<StreamServerId[]>([]);
-  const [failoverNotice, setFailoverNotice] = useState<string | null>(() =>
-    inSandbox
-      ? 'Preview frame is sandboxed, so Miru automatically routed playback to VidNest. Switch servers below anytime.'
-      : null
+  const [recoveryPhase, setRecoveryPhase] = useState<RecoveryPhase>(() =>
+    inSandbox ? 'recovered' : 'idle'
   );
+  const [failoverNotice, setFailoverNotice] = useState<string | null>(() => {
+    if (initialLang === 'hindi') {
+      return 'Hindi audio routed to VidNest automatically. Episode & language track carried.';
+    }
+    if (inSandbox) {
+      return 'Sandboxed preview detected — Miru smart-routed playback to VidNest. You can switch sources anytime.';
+    }
+    return null;
+  });
 
   const [iframeConfig, setIframeConfig] = useState(() => ({
     anilistId,
@@ -128,12 +188,23 @@ export function WatchView({
   const lastSavedAtRef = useRef(0);
 
   const activeServer = useMemo(() => getServerById(serverId), [serverId]);
+  const skipRange = useMemo(
+    () => getSkipRange(anilistId, episode),
+    [getSkipRange, anilistId, episode]
+  );
+
+  // Skip editor local draft
+  const [draftSkip, setDraftSkip] = useState<EpisodeSkipRange>(skipRange);
+  useEffect(() => {
+    setDraftSkip(skipRange);
+  }, [skipRange]);
 
   useEffect(() => {
     setEpisode(initialEpisode);
     setLang(initialLang);
     setBucketIndex(Math.floor(Math.max(0, initialEpisode - 1) / BUCKET_SIZE));
     setFailedServers([]);
+    setServerId(getDefaultServerId(null, initialLang));
     setIframeConfig((prev) => ({
       anilistId,
       episode: initialEpisode,
@@ -217,6 +288,26 @@ export function WatchView({
     [series, episode, lang, onRecordProgress]
   );
 
+  // Record episode open even for third-party embeds that don't emit timeupdate
+  useEffect(() => {
+    if (!series) return;
+    if (activeServer.supportsTwoWaySdk) return;
+    const timer = setTimeout(() => {
+      onRecordProgress({
+        anilistId: series.anilistId,
+        title: series.title,
+        poster: series.poster,
+        episode,
+        totalEpisodes: series.episodes.total || series.episodeList.length,
+        lang,
+        currentTime: savedProgress && savedProgress.episode === episode ? savedProgress.currentTime : 0,
+        duration: savedProgress?.duration || (series.durationMinutes ? series.durationMinutes * 60 : 1440),
+      });
+    }, 3500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [series?.anilistId, episode, lang, activeServer.supportsTwoWaySdk]);
+
   const handlePlayerEpisodeChange = useCallback(
     (nextEp: number, nextLang?: 'sub' | 'dub') => {
       setEpisode(nextEp);
@@ -229,8 +320,9 @@ export function WatchView({
     [anilistId, lang, onSyncRoute]
   );
 
-  const handleFatalPlayerError = useCallback(
-    (code: string, message: string) => {
+  const triggerSmartRecovery = useCallback(
+    (reason: string, code?: string) => {
+      setRecoveryPhase('detecting');
       setFailedServers((prev) => {
         const nextFailed = prev.includes(serverId) ? prev : [...prev, serverId];
         const skipList: StreamServerId[] =
@@ -245,19 +337,41 @@ export function WatchView({
         );
         if (nextServer) {
           setServerId(nextServer.id);
+          setRecoveryPhase('recovered');
+          const continuityNote = nextServer.preservesTimestamp
+            ? 'Playback position & subtitle preferences carried.'
+            : 'Episode & audio track carried (provider iframe starts from 0:00).';
           setFailoverNotice(
-            code === 'sandboxed'
-              ? `${activeServer.label} cannot run in a sandboxed frame — switched to ${nextServer.label}.`
-              : `${activeServer.label} failed (${message}) — switched to ${nextServer.label}.`
+            `${activeServer.label} failed (${reason}) → Switched to ${nextServer.label}. ${continuityNote}`
           );
-          setIframeConfig((cfg) => ({ ...cfg, nonce: cfg.nonce + 1 }));
+          setIframeConfig((cfg) => ({
+            ...cfg,
+            episode,
+            lang: lang === 'hindi' && !nextServer.supportsHindi ? 'sub' : lang,
+            start: nextServer.preservesTimestamp ? Math.floor(playerState.currentTime || 0) : 0,
+            nonce: cfg.nonce + 1,
+          }));
         } else {
-          setFailoverNotice(`Playback error on ${activeServer.label}: ${message}`);
+          setRecoveryPhase('exhausted');
+          setFailoverNotice(
+            `All available servers reported issues (${reason}). Reset failed list or open in a fresh browser tab.`
+          );
         }
         return nextFailed;
       });
     },
-    [activeServer.label, series?.malId, serverId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeServer.label, episode, lang, series?.malId, serverId]
+  );
+
+  const handleFatalPlayerError = useCallback(
+    (code: string, message: string) => {
+      triggerSmartRecovery(
+        code === 'sandboxed' ? 'sandboxed frame' : message,
+        code
+      );
+    },
+    [triggerSmartRecovery]
   );
 
   const { connected, playerState, lastError, controls } = useAnipmPlayer({
@@ -282,28 +396,18 @@ export function WatchView({
 
   const selectServer = (nextId: StreamServerId) => {
     playDialTick(560);
+    const nextSrv = getServerById(nextId);
     setServerId(nextId);
-    setFailoverNotice(null);
+    setRecoveryPhase('idle');
+    const carryMsg = nextSrv.preservesTimestamp
+      ? `Switched to ${nextSrv.label} — exact timestamp preserved.`
+      : `Switched to ${nextSrv.label} — episode & audio track carried (provider controls seek & captions).`;
+    setFailoverNotice(carryMsg);
     setIframeConfig((prev) => ({
       ...prev,
       episode,
-      lang,
-      start: Math.floor(playerState.currentTime || 0),
-      nonce: prev.nonce + 1,
-    }));
-  };
-
-  const handleTryNextServer = () => {
-    const next = getNextFailoverServer(serverId, series?.malId ?? null);
-    if (!next) return;
-    playDialTick(620);
-    setServerId(next.id);
-    setFailoverNotice(`Switched stream source to ${next.label} (${next.hostLabel}).`);
-    setIframeConfig((prev) => ({
-      ...prev,
-      episode,
-      lang,
-      start: Math.floor(playerState.currentTime || 0),
+      lang: lang === 'hindi' && !nextSrv.supportsHindi ? 'sub' : lang,
+      start: nextSrv.preservesTimestamp ? Math.floor(playerState.currentTime || 0) : 0,
       nonce: prev.nonce + 1,
     }));
   };
@@ -314,7 +418,7 @@ export function WatchView({
     setBucketIndex(Math.floor(Math.max(0, epNum - 1) / BUCKET_SIZE));
     onSyncRoute(anilistId, epNum, lang);
 
-    if (activeServer.supportsTwoWaySdk && connected) {
+    if (activeServer.supportsTwoWaySdk && connected && lang !== 'hindi') {
       controls.loadEpisode(epNum, {
         lang: lang === 'dub' ? 'dub' : 'sub',
         start: 0,
@@ -331,17 +435,40 @@ export function WatchView({
   };
 
   const selectLanguage = (nextLang: AudioLang) => {
+    playDialTick(540);
     setLang(nextLang);
     onSyncRoute(anilistId, episode, nextLang);
 
-    if (activeServer.supportsTwoWaySdk && connected && nextLang !== 'vostfr') {
+    // If viewer selects Hindi and current server doesn't support Hindi, route to VidNest cleanly
+    if (nextLang === 'hindi' && !activeServer.supportsHindi) {
+      setServerId('vidnest');
+      setRecoveryPhase('recovered');
+      setFailoverNotice(
+        'Hindi audio selected — switched automatically to VidNest (Hindi-capable host).'
+      );
+      setIframeConfig((prev) => ({
+        ...prev,
+        episode,
+        lang: 'hindi',
+        start: 0,
+        nonce: prev.nonce + 1,
+      }));
+      return;
+    }
+
+    if (
+      activeServer.supportsTwoWaySdk &&
+      connected &&
+      nextLang !== 'vostfr' &&
+      nextLang !== 'hindi'
+    ) {
       controls.setLanguage(nextLang);
     } else {
       setIframeConfig((prev) => ({
         ...prev,
         episode,
         lang: nextLang,
-        start: Math.floor(playerState.currentTime || 0),
+        start: activeServer.preservesTimestamp ? Math.floor(playerState.currentTime || 0) : 0,
         nonce: prev.nonce + 1,
       }));
     }
@@ -372,10 +499,75 @@ export function WatchView({
     }
   };
 
+  const handleSkipIntro = () => {
+    playDialTick(640);
+    if (activeServer.supportsTwoWaySdk && connected) {
+      controls.seek(skipRange.introEnd);
+    } else {
+      setFailoverNotice(
+        `Intro ends around ${formatClock(skipRange.introEnd)}. Scrub to ${formatClock(skipRange.introEnd)} inside ${activeServer.label} (third-party iframes block external seek).`
+      );
+    }
+  };
+
+  const handleSkipOutro = () => {
+    playDialTick(640);
+    if (nextEp) {
+      selectEpisode(nextEp.number);
+    } else if (activeServer.supportsTwoWaySdk && connected) {
+      controls.seek(skipRange.outroStart);
+    }
+  };
+
+  const handleSaveSkipRange = (e: React.FormEvent) => {
+    e.preventDefault();
+    playStampThump();
+    onSetSkipRange(anilistId, episode, {
+      introStart: Math.max(0, Math.floor(draftSkip.introStart)),
+      introEnd: Math.max(10, Math.floor(draftSkip.introEnd)),
+      outroStart: Math.max(60, Math.floor(draftSkip.outroStart)),
+    });
+    setSkipEditorOpen(false);
+    setFailoverNotice(
+      `Saved community OP/ED timestamps for Ep ${episode} (${formatClock(draftSkip.introStart)}–${formatClock(draftSkip.introEnd)}).`
+    );
+  };
+
   const episodeList = series?.episodeList ?? [];
-  const totalBuckets = Math.max(1, Math.ceil(episodeList.length / BUCKET_SIZE));
+
+  // Highest watched episode for Spoiler Protection
+  const highestWatched = Math.max(
+    episode,
+    trackedEntry?.episodesWatched ?? 0,
+    savedProgress?.episode ?? 0
+  );
+
+  // Enrich episodes with Episode Intelligence
+  const enrichedEpisodes = useMemo(
+    () =>
+      episodeList.map((ep, idx) => ({
+        ep,
+        intel: classifyEpisode(ep, idx, episodeList.length),
+      })),
+    [episodeList]
+  );
+
+  const filteredEpisodes = useMemo(() => {
+    if (epFilter === 'all') return enrichedEpisodes;
+    if (epFilter === 'canon') {
+      return enrichedEpisodes.filter(
+        ({ intel }) => intel.kind === 'canon' || intel.kind === 'finale'
+      );
+    }
+    return enrichedEpisodes.filter(
+      ({ intel }) =>
+        intel.kind === 'recap' || intel.kind === 'filler' || intel.kind === 'special'
+    );
+  }, [enrichedEpisodes, epFilter]);
+
+  const totalBuckets = Math.max(1, Math.ceil(filteredEpisodes.length / BUCKET_SIZE));
   const safeBucket = Math.min(bucketIndex, totalBuckets - 1);
-  const visibleEpisodes = episodeList.slice(
+  const visibleEpisodes = filteredEpisodes.slice(
     safeBucket * BUCKET_SIZE,
     (safeBucket + 1) * BUCKET_SIZE
   );
@@ -411,6 +603,15 @@ export function WatchView({
     }
   };
 
+  const langLabel =
+    lang === 'hindi'
+      ? 'Hindi Audio'
+      : lang === 'vostfr'
+        ? 'VOSTFR'
+        : lang === 'dub'
+          ? 'English Dub'
+          : 'Japanese Sub';
+
   return (
     <div className="mx-auto max-w-[1440px] px-4 pb-24 pt-8 sm:px-6 lg:px-10">
       {/* Editorial Screening Room Header */}
@@ -433,62 +634,102 @@ export function WatchView({
               Ep {String(episode).padStart(2, '0')}
               {currentEpisodeMeta?.title ? ` — ${currentEpisodeMeta.title}` : ''}
               {' · '}
-              {lang === 'vostfr' ? 'VOSTFR' : lang === 'dub' ? 'English Dub' : 'Japanese Sub'}
+              {langLabel}
               {' · '}
               {activeServer.label}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {series && (
-            <div className="relative">
-              <motion.button
+            <>
+              {/* Universal Watchlist Status Selector */}
+              <select
+                aria-label="Universal watchlist status"
+                value={trackedEntry?.status ?? 'none'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  playStampThump();
+                  if (val === 'none') {
+                    onRemoveFromWatchlist(series);
+                  } else {
+                    onSetAnimeStatus(series, val as WatchStatus);
+                  }
+                }}
+                className={`h-10 rounded-sm border-[1.5px] border-[#1C1B1A] px-3 font-mono text-xs font-semibold uppercase cursor-pointer ${
+                  trackedEntry
+                    ? 'bg-[#1C1B1A] text-[#F3F3E9]'
+                    : 'bg-[#FAF9F3] text-[#1C1B1A]'
+                }`}
+              >
+                <option value="none">+ Track Status</option>
+                <option value="watching">Watching</option>
+                <option value="completed">Completed</option>
+                <option value="planned">Planned</option>
+                <option value="dropped">Dropped</option>
+              </select>
+
+              {trackedEntry && (
+                <select
+                  aria-label="Personal score"
+                  value={trackedEntry.userRating ?? ''}
+                  onChange={(e) =>
+                    onSetAnimeRating(
+                      series.anilistId,
+                      e.target.value ? Number(e.target.value) : null
+                    )
+                  }
+                  className="h-10 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-2.5 font-mono text-xs font-semibold text-[#1C1B1A] cursor-pointer"
+                >
+                  <option value="">Rate —/10</option>
+                  {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => (
+                    <option key={n} value={n}>
+                      ★ {n}/10
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
                 type="button"
-                whileTap={{ scale: 0.92 }}
                 onClick={() => {
                   playStampThump();
-                  if (!isSaved) setStampBurst((n) => n + 1);
-                  onToggleWatchlist(series);
+                  onToggleFollow({
+                    anilistId: series.anilistId,
+                    title: series.title,
+                    poster: series.poster,
+                    nextEpisode: episode + 1,
+                  });
                 }}
-                className="inline-flex h-10 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-3.5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+                className={`inline-flex h-10 items-center gap-1.5 rounded-sm border-[1.5px] px-3 font-mono text-xs font-semibold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                  isFollowed
+                    ? 'border-[#E33529] bg-[#E33529] text-[#F3F3E9]'
+                    : 'border-[#1C1B1A] bg-[#FAF9F3] text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9]'
+                }`}
               >
-                {isSaved ? (
+                {isFollowed ? (
                   <>
-                    <BookmarkCheck className="h-3.5 w-3.5 text-[#E33529]" />
-                    Saved
+                    <BellRing className="h-3.5 w-3.5" />
+                    Following
                   </>
                 ) : (
                   <>
-                    <Bookmark className="h-3.5 w-3.5" />
-                    Watchlist
+                    <Bell className="h-3.5 w-3.5" />
+                    Follow
                   </>
                 )}
-              </motion.button>
-              <AnimatePresence>
-                {stampBurst > 0 && isSaved && (
-                  <motion.span
-                    key={stampBurst}
-                    initial={{ opacity: 0, scale: 1.7, y: 0, rotate: -12 }}
-                    animate={{ opacity: [0, 1, 1, 0], scale: [1.6, 0.95, 1, 1.05], y: -24 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -right-2 -top-3 rounded-sm border-2 border-[#E33529] bg-[#FAF9F3] px-1.5 py-0.5 font-display text-[11px] uppercase text-[#E33529] shadow-[2px_2px_0_0_#1C1B1A]"
-                  >
-                    PINNED!
-                  </motion.span>
-                )}
-              </AnimatePresence>
-            </div>
+              </button>
+            </>
           )}
+
           <button
             type="button"
             onClick={() => onOpenStudio(anilistId, episode, lang)}
-            className="inline-flex h-10 items-center gap-2 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-3.5 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:border-[#E33529] hover:bg-[#E33529] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex h-10 items-center gap-1.5 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] px-3 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:border-[#E33529] hover:bg-[#E33529] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Code2 className="h-3.5 w-3.5" />
-            Embed Studio
+            Embed
           </button>
         </div>
       </div>
@@ -517,7 +758,7 @@ export function WatchView({
 
           {/* Unified Editorial Control Deck */}
           <div className="mt-5 divide-y divide-[#1C1B1A]/15 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3]">
-            {/* Tier 1: 5-Server Failover Switcher */}
+            {/* Tier 1: Smart Source Recovery & 5-Server Switcher */}
             <div className="p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -557,21 +798,39 @@ export function WatchView({
                           }`}
                         >
                           {srv.label}
+                          {srv.supportsHindi ? ' · HI' : ''}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={handleTryNextServer}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#F3F3E9] px-3 font-mono text-xs font-semibold uppercase text-[#1C1B1A] transition-colors hover:bg-[#1C1B1A] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => {
+                      playDialTick(620);
+                      triggerSmartRecovery('viewer reported dead/buffering stream');
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-[#1C1B1A] px-3 font-mono text-xs font-semibold uppercase text-[#F3F3E9] transition-colors hover:bg-[#E33529] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    Next Server
+                    Smart Recover
                   </button>
+
+                  {failedServers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFailedServers([]);
+                        setRecoveryPhase('idle');
+                        setFailoverNotice('Reset failed source list.');
+                      }}
+                      className="inline-flex h-9 items-center rounded-sm border border-[#1C1B1A]/30 px-2.5 font-mono text-[11px] uppercase text-[#6B6862] hover:border-[#1C1B1A] hover:text-[#1C1B1A] cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
 
                   {inSandbox && (
                     <a
@@ -587,14 +846,32 @@ export function WatchView({
                 </div>
               </div>
 
-              {failoverNotice && (
-                <p className="mt-3 font-hand text-base text-[#1C1B1A]">
-                  note: {failoverNotice}
-                </p>
-              )}
+              {/* Honest Source Recovery & Continuity Readout */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#1C1B1A]/10 pt-3 text-xs">
+                <div className="flex items-center gap-2 font-mono text-[11px] text-[#45433E]">
+                  {recoveryPhase === 'exhausted' ? (
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#E33529]" />
+                  ) : recoveryPhase === 'recovered' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#1C1B1A]" />
+                  )}
+                  <span>
+                    {failoverNotice ??
+                      (activeServer.preservesTimestamp
+                        ? `Two-way SDK ready on ${activeServer.label}: exact timestamp & subtitle sync preserved.`
+                        : `Active on ${activeServer.label}: episode & audio track synced; seek & captions stay inside provider iframe.`)}
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-[#6B6862] tabular-nums shrink-0">
+                  {activeServer.preservesTimestamp
+                    ? 'Exact Timestamp Sync'
+                    : 'Episode + Track Sync'}
+                </span>
+              </div>
             </div>
 
-            {/* Tier 2: Transport & Audio Track Controls */}
+            {/* Tier 2: Transport, Skip Intro/Outro & Audio Track Controls */}
             <div className="p-4">
               {activeServer.supportsTwoWaySdk && (
                 <div className="mb-4 flex items-center gap-3">
@@ -606,7 +883,10 @@ export function WatchView({
                     aria-label="Seek playback position"
                     min={0}
                     max={Math.max(1, Math.floor(duration))}
-                    value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration)))}
+                    value={Math.min(
+                      Math.floor(currentTime),
+                      Math.max(1, Math.floor(duration))
+                    )}
                     disabled={!connected || duration <= 0}
                     onChange={(e) => controls.seek(Number(e.target.value))}
                     className="h-1.5 flex-1 cursor-pointer accent-[#E33529] disabled:cursor-not-allowed disabled:opacity-40"
@@ -687,40 +967,73 @@ export function WatchView({
                     Next Ep
                     <SkipForward className="h-3.5 w-3.5" />
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSkipIntro}
+                    title={`Intro: ${formatClock(skipRange.introStart)} – ${formatClock(skipRange.introEnd)}`}
+                    className="inline-flex h-9 items-center gap-1 rounded-sm border-[1.5px] border-[#E33529]/50 bg-[#E33529]/8 px-2.5 font-mono text-xs font-semibold uppercase text-[#E33529] transition-colors hover:bg-[#E33529] hover:text-[#F3F3E9] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Skip OP ({formatClock(skipRange.introEnd)})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSkipEditorOpen((v) => !v)}
+                    className="inline-flex h-9 items-center rounded-sm border border-[#1C1B1A]/25 px-2.5 font-mono text-[11px] uppercase text-[#6B6862] hover:border-[#1C1B1A] hover:text-[#1C1B1A] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {skipEditorOpen ? 'Close Timestamps' : 'Edit OP/ED'}
+                  </button>
                 </div>
 
+                {/* Configurable India-First Audio Track + Subtitle / Theater Controls */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {activeServer.supportsLang && (
-                    <div
-                      role="group"
-                      aria-label="Audio track"
-                      className="inline-flex items-center gap-1 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#F3F3E9] p-1"
-                    >
-                      {(
-                        [
-                          { id: 'sub', label: 'Sub', enabled: canSub },
-                          { id: 'dub', label: 'Dub', enabled: canDub },
-                          ...(activeServer.supportsTwoWaySdk
-                            ? [{ id: 'vostfr' as const, label: 'VOSTFR', enabled: canSub }]
-                            : []),
-                        ] as const
-                      ).map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          disabled={!item.enabled}
-                          onClick={() => selectLanguage(item.id)}
-                          className={`h-7 rounded-sm px-2.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
-                            lang === item.id
-                              ? 'bg-[#1C1B1A] text-[#F3F3E9]'
-                              : 'text-[#6B6862] hover:text-[#1C1B1A]'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div
+                    role="group"
+                    aria-label="Audio track"
+                    className="inline-flex items-center gap-1 rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#F3F3E9] p-1"
+                  >
+                    {(
+                      [
+                        { id: 'sub' as const, label: 'Sub', enabled: canSub },
+                        { id: 'dub' as const, label: 'Dub', enabled: canDub },
+                        { id: 'hindi' as const, label: 'Hindi', enabled: true },
+                        ...(activeServer.supportsTwoWaySdk
+                          ? [{ id: 'vostfr' as const, label: 'VOSTFR', enabled: canSub }]
+                          : []),
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={!item.enabled}
+                        onClick={() => selectLanguage(item.id)}
+                        className={`h-7 rounded-sm px-2.5 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                          lang === item.id
+                            ? 'bg-[#1C1B1A] text-[#F3F3E9]'
+                            : 'text-[#6B6862] hover:text-[#1C1B1A]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playDialTick(500);
+                      setSubtitlePanelOpen((v) => !v);
+                    }}
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-sm border-[1.5px] px-3 font-mono text-xs font-semibold uppercase transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      subtitlePanelOpen
+                        ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#F3F3E9]'
+                        : 'border-[#1C1B1A]/35 text-[#1C1B1A] hover:border-[#1C1B1A]'
+                    }`}
+                  >
+                    <Subtitles className="h-3.5 w-3.5" />
+                    Subtitles
+                  </button>
 
                   {hasHardsubOption && (
                     <button
@@ -793,26 +1106,367 @@ export function WatchView({
               </div>
             </div>
 
-            {/* Tier 3: Player Tint & Source Note */}
+            {/* Collapsible Community Skip Intro / Outro Timestamp Editor */}
+            <AnimatePresence>
+              {skipEditorOpen && (
+                <motion.form
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  onSubmit={handleSaveSkipRange}
+                  className="overflow-hidden bg-[#F3F3E9]"
+                >
+                  <div className="p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-mono text-xs font-semibold uppercase text-[#1C1B1A]">
+                          Community OP / ED Timestamps · Episode {episode}
+                        </h3>
+                        <p className="mt-0.5 text-xs text-[#6B6862]">
+                          Saved locally per episode so Skip OP/ED hits the exact second on return.
+                        </p>
+                      </div>
+                      {nextEp && (
+                        <button
+                          type="button"
+                          onClick={handleSkipOutro}
+                          className="h-8 rounded-sm border border-[#1C1B1A] px-2.5 font-mono text-[11px] font-semibold uppercase text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
+                        >
+                          Skip Outro → Ep {nextEp.number}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                      <label className="block font-mono text-[11px] uppercase text-[#6B6862]">
+                        Intro Start (sec)
+                        <input
+                          type="number"
+                          min={0}
+                          max={600}
+                          value={draftSkip.introStart}
+                          onChange={(e) =>
+                            setDraftSkip((d) => ({
+                              ...d,
+                              introStart: Number(e.target.value),
+                            }))
+                          }
+                          className="mt-1 h-9 w-full rounded-sm border-[1.5px] border-[#1C1B1A]/35 bg-[#FAF9F3] px-2.5 font-mono text-xs text-[#1C1B1A]"
+                        />
+                      </label>
+                      <label className="block font-mono text-[11px] uppercase text-[#6B6862]">
+                        Intro End (sec)
+                        <input
+                          type="number"
+                          min={10}
+                          max={600}
+                          value={draftSkip.introEnd}
+                          onChange={(e) =>
+                            setDraftSkip((d) => ({
+                              ...d,
+                              introEnd: Number(e.target.value),
+                            }))
+                          }
+                          className="mt-1 h-9 w-full rounded-sm border-[1.5px] border-[#1C1B1A]/35 bg-[#FAF9F3] px-2.5 font-mono text-xs text-[#1C1B1A]"
+                        />
+                      </label>
+                      <label className="block font-mono text-[11px] uppercase text-[#6B6862]">
+                        Outro Start (sec)
+                        <input
+                          type="number"
+                          min={60}
+                          max={3600}
+                          value={draftSkip.outroStart}
+                          onChange={(e) =>
+                            setDraftSkip((d) => ({
+                              ...d,
+                              outroStart: Number(e.target.value),
+                            }))
+                          }
+                          className="mt-1 h-9 w-full rounded-sm border-[1.5px] border-[#1C1B1A]/35 bg-[#FAF9F3] px-2.5 font-mono text-xs text-[#1C1B1A]"
+                        />
+                      </label>
+                      <div className="flex items-end">
+                        <button
+                          type="submit"
+                          className="h-9 w-full rounded-sm bg-[#E33529] font-mono text-xs font-semibold uppercase text-[#F3F3E9] hover:bg-[#1C1B1A] cursor-pointer"
+                        >
+                          Save Timestamps
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </motion.form>
+              )}
+            </AnimatePresence>
+
+            {/* Collapsible Subtitle Studio Drawer */}
+            <AnimatePresence>
+              {subtitlePanelOpen && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  className="overflow-hidden bg-[#F3F3E9]"
+                >
+                  <div className="p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-mono text-xs font-semibold uppercase text-[#1C1B1A]">
+                          Subtitle Studio · Saved Across Sessions
+                        </h3>
+                        <p className="mt-0.5 text-xs text-[#6B6862]">
+                          {activeServer.supportsTwoWaySdk
+                            ? 'Synced where caption tracks are exposed by ani.pm.'
+                            : `Saved to your Miru profile. Note: ${activeServer.label} renders captions inside its own iframe.`}
+                        </p>
+                      </div>
+
+                      {activeServer.supportsTwoWaySdk &&
+                        playerState.subtitleTracks &&
+                        playerState.subtitleTracks.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => controls.setSubtitles(false)}
+                              className="h-7 rounded-sm border border-[#1C1B1A]/30 px-2 font-mono text-[11px] text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
+                            >
+                              Off
+                            </button>
+                            {playerState.subtitleTracks.map((tr) => (
+                              <button
+                                key={tr.label}
+                                type="button"
+                                onClick={() => controls.setSubtitles(true, tr.label)}
+                                className={`h-7 rounded-sm border px-2 font-mono text-[11px] cursor-pointer ${
+                                  tr.showing
+                                    ? 'border-[#E33529] bg-[#E33529] text-[#F3F3E9]'
+                                    : 'border-[#1C1B1A]/30 text-[#1C1B1A]'
+                                }`}
+                              >
+                                {tr.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                      <div>
+                        <span className="font-mono text-[11px] uppercase text-[#6B6862]">
+                          Font
+                        </span>
+                        <div className="mt-1.5 flex gap-1">
+                          {(['sans', 'serif', 'mono'] as const).map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => onUpdateSubtitleStyle({ font: f })}
+                              className={`h-8 flex-1 rounded-sm border font-mono text-[11px] uppercase cursor-pointer ${
+                                preferences.subtitleStyle.font === f
+                                  ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#F3F3E9]'
+                                  : 'border-[#1C1B1A]/25 bg-[#FAF9F3] text-[#1C1B1A]'
+                              }`}
+                            >
+                              {f}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="font-mono text-[11px] uppercase text-[#6B6862]">
+                          Size
+                        </span>
+                        <div className="mt-1.5 flex gap-1">
+                          {(['sm', 'md', 'lg'] as const).map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => onUpdateSubtitleStyle({ size: sz })}
+                              className={`h-8 flex-1 rounded-sm border font-mono text-[11px] uppercase cursor-pointer ${
+                                preferences.subtitleStyle.size === sz
+                                  ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#F3F3E9]'
+                                  : 'border-[#1C1B1A]/25 bg-[#FAF9F3] text-[#1C1B1A]'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="font-mono text-[11px] uppercase text-[#6B6862]">
+                          Text Color
+                        </span>
+                        <div className="mt-2 flex items-center gap-2">
+                          {SUBTITLE_COLORS.map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => onUpdateSubtitleStyle({ color: hex })}
+                              aria-label={`Subtitle color ${hex}`}
+                              className={`h-6 w-6 rounded-full border border-[#1C1B1A] cursor-pointer ${
+                                preferences.subtitleStyle.color === hex
+                                  ? 'ring-2 ring-[#E33529] ring-offset-2 ring-offset-[#F3F3E9]'
+                                  : ''
+                              }`}
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-mono text-[11px] uppercase text-[#6B6862] tabular-nums">
+                          Backdrop {preferences.subtitleStyle.bgOpacity}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={preferences.subtitleStyle.bgOpacity}
+                            onChange={(e) =>
+                              onUpdateSubtitleStyle({ bgOpacity: Number(e.target.value) })
+                            }
+                            className="mt-2 w-full accent-[#E33529]"
+                          />
+                        </label>
+                      </div>
+
+                      <div>
+                        <span className="font-mono text-[11px] uppercase text-[#6B6862] tabular-nums">
+                          Sync Offset ({preferences.subtitleStyle.syncOffsetSec > 0 ? '+' : ''}
+                          {preferences.subtitleStyle.syncOffsetSec.toFixed(1)}s)
+                        </span>
+                        <div className="mt-1.5 flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSubtitleStyle({
+                                syncOffsetSec:
+                                  Math.round((preferences.subtitleStyle.syncOffsetSec - 0.5) * 10) /
+                                  10,
+                              })
+                            }
+                            className="h-8 flex-1 rounded-sm border border-[#1C1B1A]/30 bg-[#FAF9F3] font-mono text-xs font-semibold text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
+                          >
+                            -0.5s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSubtitleStyle({ syncOffsetSec: 0 })}
+                            className="h-8 rounded-sm border border-[#1C1B1A]/30 bg-[#FAF9F3] px-2 font-mono text-[11px] text-[#6B6862] hover:text-[#1C1B1A] cursor-pointer"
+                          >
+                            0
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateSubtitleStyle({
+                                syncOffsetSec:
+                                  Math.round((preferences.subtitleStyle.syncOffsetSec + 0.5) * 10) /
+                                  10,
+                              })
+                            }
+                            className="h-8 flex-1 rounded-sm border border-[#1C1B1A]/30 bg-[#FAF9F3] font-mono text-xs font-semibold text-[#1C1B1A] hover:bg-[#1C1B1A] hover:text-[#F3F3E9] cursor-pointer"
+                          >
+                            +0.5s
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live Subtitle Preview Strip */}
+                    <div className="mt-4 flex min-h-14 items-center justify-center rounded-sm bg-[#1C1B1A] px-4 py-3 text-center">
+                      <span
+                        className={`rounded-sm px-3 py-1 leading-snug ${
+                          preferences.subtitleStyle.font === 'mono'
+                            ? 'font-mono'
+                            : preferences.subtitleStyle.font === 'serif'
+                              ? 'font-serif'
+                              : 'font-sans'
+                        } ${
+                          preferences.subtitleStyle.size === 'sm'
+                            ? 'text-xs'
+                            : preferences.subtitleStyle.size === 'lg'
+                              ? 'text-lg'
+                              : 'text-sm'
+                        }`}
+                        style={{
+                          color: preferences.subtitleStyle.color,
+                          backgroundColor: `rgba(0, 0, 0, ${preferences.subtitleStyle.bgOpacity / 100})`,
+                        }}
+                      >
+                        “Even a brief journey is worth remembering.”
+                      </span>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Tier 3: Player Tint, Collection Quick-Add & Source Status */}
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs text-[#6B6862]">
-              <div className="flex items-center gap-2.5">
-                <span className="font-mono text-[11px] uppercase">Player tint</span>
-                <div className="flex items-center gap-1.5">
-                  {ACCENT_SWATCHES.map((swatch) => (
-                    <button
-                      key={swatch.hex}
-                      type="button"
-                      onClick={() => handleAccentChange(swatch.hex)}
-                      aria-label={`Set player accent to ${swatch.name}`}
-                      className={`h-4 w-4 rounded-full border border-[#1C1B1A]/40 transition-transform cursor-pointer ${
-                        accentColor === swatch.hex
-                          ? 'scale-120 ring-2 ring-[#1C1B1A] ring-offset-2 ring-offset-[#FAF9F3]'
-                          : 'opacity-75 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: swatch.hex }}
-                    />
-                  ))}
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] uppercase">Tint</span>
+                  <div className="flex items-center gap-1.5">
+                    {ACCENT_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() => handleAccentChange(swatch.hex)}
+                        aria-label={`Set player accent to ${swatch.name}`}
+                        className={`h-4 w-4 rounded-full border border-[#1C1B1A]/40 transition-transform cursor-pointer ${
+                          accentColor === swatch.hex
+                            ? 'scale-120 ring-2 ring-[#1C1B1A] ring-offset-2 ring-offset-[#FAF9F3]'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: swatch.hex }}
+                      />
+                    ))}
+                  </div>
                 </div>
+
+                {series && collections.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <FolderPlus className="h-3.5 w-3.5 text-[#1C1B1A]" />
+                    <select
+                      aria-label="Add anime to collection"
+                      defaultValue=""
+                      onChange={(e) => {
+                        const colId = e.target.value;
+                        if (!colId) return;
+                        playStampThump();
+                        onAddToCollection(colId, {
+                          anilistId: series.anilistId,
+                          title: series.title,
+                          poster: series.poster,
+                        });
+                        const colName =
+                          collections.find((c) => c.id === colId)?.name ?? 'Collection';
+                        setCollectionFeedback(`Added to "${colName}"`);
+                        setTimeout(() => setCollectionFeedback(null), 2600);
+                        e.target.value = '';
+                      }}
+                      className="h-7 rounded-sm border border-[#1C1B1A]/30 bg-[#F3F3E9] px-2 font-mono text-[11px] text-[#1C1B1A] cursor-pointer"
+                    >
+                      <option value="">Add to Collection…</option>
+                      {collections.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    {collectionFeedback && (
+                      <span className="font-mono text-[11px] font-semibold text-[#E33529]">
+                        {collectionFeedback}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="font-mono text-[11px] tabular-nums">
@@ -837,14 +1491,14 @@ export function WatchView({
           </div>
         </div>
 
-        {/* Right: Tactile Cream Paper Episode Reel */}
+        {/* Right: Episode Reel with Spoiler Protection & Episode Intelligence */}
         <aside
           aria-label="Episodes"
           className={`rounded-sm border-[1.5px] border-[#1C1B1A] bg-[#FAF9F3] p-4 ${
             theaterMode ? 'w-full' : 'lg:col-span-4 xl:col-span-3'
           }`}
         >
-          <div className="flex items-center justify-between gap-2 border-b-[1.5px] border-[#1C1B1A] pb-3.5">
+          <div className="flex items-start justify-between gap-2 border-b-[1.5px] border-[#1C1B1A] pb-3.5">
             <div>
               <h2 className="font-display text-2xl uppercase leading-none text-[#1C1B1A]">
                 EPISODE REEL
@@ -854,8 +1508,65 @@ export function WatchView({
               </p>
             </div>
 
+            <button
+              type="button"
+              onClick={() => {
+                playDialTick(520);
+                onUpdatePreferences({
+                  spoilerProtection: !preferences.spoilerProtection,
+                });
+              }}
+              title="Hide episode titles for unwatched episodes ahead of your progress"
+              className={`inline-flex h-8 items-center gap-1 rounded-sm border px-2 font-mono text-[11px] font-semibold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                preferences.spoilerProtection
+                  ? 'border-[#E33529] bg-[#E33529] text-[#F3F3E9]'
+                  : 'border-[#1C1B1A]/30 bg-[#F3F3E9] text-[#1C1B1A] hover:border-[#1C1B1A]'
+              }`}
+            >
+              {preferences.spoilerProtection ? (
+                <>
+                  <EyeOff className="h-3 w-3" />
+                  Spoilers Off
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3 w-3" />
+                  Spoilers On
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Episode Intelligence Filter + Jump Input */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-sm border border-[#1C1B1A]/25 bg-[#F3F3E9] p-0.5">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'canon', label: 'Canon' },
+                  { id: 'non-canon', label: 'Sp / Recap' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    setEpFilter(f.id);
+                    setBucketIndex(0);
+                  }}
+                  className={`h-6 rounded-sm px-2 font-mono text-[11px] font-semibold cursor-pointer ${
+                    epFilter === f.id
+                      ? 'bg-[#1C1B1A] text-[#F3F3E9]'
+                      : 'text-[#6B6862] hover:text-[#1C1B1A]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
             {episodeList.length > 20 && (
-              <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5">
+              <form onSubmit={handleJumpSubmit} className="flex items-center gap-1">
                 <input
                   type="number"
                   min={1}
@@ -864,11 +1575,11 @@ export function WatchView({
                   onChange={(e) => setJumpInput(e.target.value)}
                   placeholder="Ep #"
                   aria-label="Jump to episode number"
-                  className="h-8 w-16 rounded-sm border-[1.5px] border-[#1C1B1A]/35 bg-[#F3F3E9] px-2 font-mono text-xs text-[#1C1B1A] placeholder:text-[#A09C92] focus:border-[#E33529]"
+                  className="h-7 w-14 rounded-sm border border-[#1C1B1A]/35 bg-[#F3F3E9] px-2 font-mono text-[11px] text-[#1C1B1A] placeholder:text-[#A09C92] focus:border-[#E33529]"
                 />
                 <button
                   type="submit"
-                  className="h-8 rounded-sm bg-[#1C1B1A] px-2.5 font-mono text-xs font-semibold uppercase text-[#F3F3E9] hover:bg-[#E33529] cursor-pointer"
+                  className="h-7 rounded-sm bg-[#1C1B1A] px-2 font-mono text-[11px] font-semibold uppercase text-[#F3F3E9] hover:bg-[#E33529] cursor-pointer"
                 >
                   Go
                 </button>
@@ -879,10 +1590,12 @@ export function WatchView({
           {totalBuckets > 1 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {Array.from({ length: totalBuckets }).map((_, idx) => {
-                const startEp = episodeList[idx * BUCKET_SIZE]?.number ?? idx * BUCKET_SIZE + 1;
+                const startEp =
+                  filteredEpisodes[idx * BUCKET_SIZE]?.ep.number ?? idx * BUCKET_SIZE + 1;
                 const endEp =
-                  episodeList[Math.min((idx + 1) * BUCKET_SIZE - 1, episodeList.length - 1)]
-                    ?.number ?? (idx + 1) * BUCKET_SIZE;
+                  filteredEpisodes[
+                    Math.min((idx + 1) * BUCKET_SIZE - 1, filteredEpisodes.length - 1)
+                  ]?.ep.number ?? (idx + 1) * BUCKET_SIZE;
                 return (
                   <button
                     key={idx}
@@ -912,9 +1625,9 @@ export function WatchView({
             </div>
           ) : error ? (
             <p className="mt-4 text-xs text-[#E33529]">{error}</p>
-          ) : episodeList.length === 0 ? (
+          ) : visibleEpisodes.length === 0 ? (
             <p className="mt-4 text-xs text-[#6B6862]">
-              No episode list was returned for this title.
+              No episodes match this filter.
             </p>
           ) : (
             <div
@@ -924,11 +1637,17 @@ export function WatchView({
                   : 'max-h-[590px] divide-y divide-[#1C1B1A]/12 overflow-y-auto pr-1'
               }`}
             >
-              {visibleEpisodes.map((ep) => {
+              {visibleEpisodes.map(({ ep, intel }) => {
                 const active = ep.number === episode;
+                const spoilerMasked =
+                  preferences.spoilerProtection && ep.number > highestWatched;
                 const langs: string[] = [];
                 if (ep.available.sub) langs.push('Sub');
                 if (ep.available.dub) langs.push('Dub');
+
+                const showIntelLabel =
+                  intel.kind !== 'canon' ? intel.label : null;
+
                 return (
                   <button
                     key={ep.number}
@@ -944,14 +1663,23 @@ export function WatchView({
                     <div className="min-w-0">
                       <p className="font-mono text-xs font-semibold tabular-nums truncate">
                         {String(ep.number).padStart(2, '0')}
-                        {ep.title ? ` · ${ep.title}` : ''}
+                        {spoilerMasked
+                          ? ' · [Title hidden — Spoiler Shield]'
+                          : ep.title
+                            ? ` · ${ep.title}`
+                            : ''}
                       </p>
                       <p
-                        className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+                        className={`mt-0.5 font-mono text-[11px] tabular-nums truncate ${
                           active ? 'text-[#F3F3E9]/85' : 'text-[#6B6862]'
                         }`}
                       >
-                        {[langs.join(' / '), formatRuntime(ep.runtimeSeconds)]
+                        {[
+                          `#${String(intel.chronologicalIndex).padStart(2, '0')}`,
+                          showIntelLabel,
+                          langs.join(' / '),
+                          formatRuntime(ep.runtimeSeconds),
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
@@ -1057,15 +1785,15 @@ export function WatchView({
                 </dd>
               </div>
               <div>
-                <dt className="font-mono text-[11px] uppercase text-[#6B6862]">Catalogue</dt>
+                <dt className="font-mono text-[11px] uppercase text-[#6B6862]">Audio &amp; Subs</dt>
                 <dd className="mt-1.5 font-mono font-semibold text-[#1C1B1A] tabular-nums">
-                  {series.episodes.sub} Sub / {series.episodes.dub} Dub
+                  {series.episodes.sub} Sub / {series.episodes.dub} Dub · Hindi via VidNest
                 </dd>
               </div>
               <div>
-                <dt className="font-mono text-[11px] uppercase text-[#6B6862]">Failover Servers</dt>
+                <dt className="font-mono text-[11px] uppercase text-[#6B6862]">Failover Sources</dt>
                 <dd className="mt-1.5 font-mono font-semibold text-[#E33529] tabular-nums">
-                  5 live sources ready
+                  {STREAM_SERVERS.length} Hosts Armed
                 </dd>
               </div>
             </dl>
